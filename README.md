@@ -110,24 +110,35 @@ the API and `scf_test.c` for a complete send/receive loop.
 ```c
 #include "scf.h"
 
-scf_packet_init(777);          /* seed: must match on both ends */
-scf_tx_init(1900.0f);          /* carrier frequency in Hz */
+static const scf_packet_type types[] = {
+    {8, 16},    /* 8 user bytes in a 16-byte RS codeword */
+    {108, 130}, /* 108 user bytes in a 130-byte RS codeword */
+};
+
+scf_packet_init(777, types, 2); /* seed: must match on both ends */
+scf_tx_init(1900.0f);           /* carrier frequency in Hz */
 scf_rx_init(1900.0f);
 
-scf_tx_start(msg, 8);          /* only the configured packet lengths work */
+scf_tx_start(msg, 8);           /* only the configured packet lengths work */
 while (scf_tx(signal)) {
     /* write signal[0..SCF_SYM_LEN-1] to the audio device */
 }
 
-scf_rx(&result, signal);       /* feed one symbol-length block at a time */
+scf_rx(&result, signal);        /* feed one symbol-length block at a time */
 if (result.got_msg) {
     /* result.msg / result.msg_len hold the decoded packet */
 }
 ```
 
-Parameters are defined in `scf.h` (tone count, sample rates, symbol length,
-decimation, FEC and packet type count). The per-type user and codeword lengths
-are in `scf_packet.c`; keep them matched to the packets used by ASFT.
+Modem parameters are defined in `scf.h` (tone count, sample rates, symbol
+length, decimation, inner FEC). Packet types are passed to `scf_packet_init()`
+as an array of `(user_len, fec_len)` pairs. Constraints:
+- `fec_len` <= 255 (Reed-Solomon GF(256) limit)
+- `fec_len` >= `SCF_SYNC_LEN` (40) so the encoded packet is not shorter than the sync vector
+- `user_len` is 1..254 and must be < `fec_len`
+- at most `SCF_PACKET_TYPES_MAX` types
+
+Keep the configured packet types matched to the packets used by ASFT.
 
 ## Status
 

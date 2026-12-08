@@ -3,15 +3,18 @@
 
 #include <complex.h>
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
 #include "scf.h"
 
 #define SCF_FIR_LEN_RF 369 /* taps */
 #define SCF_RS_MAX_LEN 255 /* Longest Reed-Solomon codeword in symbols */
 
-extern size_t scf_packet_user_len[SCF_PACKET_TYPES];
-extern size_t scf_packet_fec_len[SCF_PACKET_TYPES];
-extern uint32_t scf_packet_sync_vector[SCF_PACKET_TYPES][SCF_SYNC_LEN];
+extern size_t scf_packet_type_count;
+extern size_t scf_packet_user_len[SCF_PACKET_TYPES_MAX];
+extern size_t scf_packet_fec_len[SCF_PACKET_TYPES_MAX];
+extern uint32_t scf_packet_sync_vector[SCF_PACKET_TYPES_MAX][SCF_SYNC_LEN];
 extern uint32_t scf_inner_code[256][SCF_FEC_LEN];
 extern uint8_t scf_data_scrambler[SCF_MSG_FEC_MAX];
 

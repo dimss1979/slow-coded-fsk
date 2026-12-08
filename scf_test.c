@@ -24,6 +24,11 @@
 #define RX_SIGNAL_LEN ((START_OFFSET + PKT_LEN + START_OFFSET) * SCF_SYM_LEN) /* samples */
 #define TX_SIGNAL_LEN (PKT_LEN * SCF_SYM_LEN) /* samples */
 
+static const scf_packet_type test_packet_types[] = {
+    {8, 16},
+    {108, 130},
+};
+
 gsl_rng *rng;
 
 uint8_t tx_message[MSG_RAW_LEN];
@@ -111,7 +116,9 @@ bool run_test(void)
     memset(tx_signal, 0, RX_SIGNAL_LEN * sizeof(tx_signal[0]));
     memset(noise, 0, RX_SIGNAL_LEN * sizeof(noise[0]));
 
-    scf_packet_init(gsl_rng_get(rng));
+    bool init_ok = scf_packet_init(gsl_rng_get(rng), test_packet_types,
+                                  sizeof(test_packet_types) / sizeof(test_packet_types[0]));
+    assert(init_ok);
 
     // TX
 

@@ -31,6 +31,11 @@
 #define DEFAULT_FREQ 1900.0f
 #define DEFAULT_SEED 777ULL
 
+static const scf_packet_type default_packet_types[] = {
+    {8, 16},
+    {108, 130},
+};
+
 #define ALSA_PERIOD SCF_SYM_LEN
 #define ALSA_BUFFERS 4
 #define PACKET_QUEUE_LEN 4
@@ -524,7 +529,11 @@ int main(int argc, char **argv)
     install_signal_handlers();
     signal(SIGPIPE, SIG_IGN);
 
-    scf_packet_init(seed);
+    if (!scf_packet_init(seed, default_packet_types,
+                         sizeof(default_packet_types) / sizeof(default_packet_types[0]))) {
+        fprintf(stderr, "Invalid SCF packet type configuration\n");
+        return 1;
+    }
     scf_tx_init(freq);
     scf_rx_init(freq);
 

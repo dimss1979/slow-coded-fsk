@@ -198,7 +198,7 @@ static uint8_t max_likelyhood_decode(size_t *positions, size_t phase, size_t bin
 static bool decode_packet(scf_rx_result *result, uint8_t *outer_codeword)
 {
     size_t packet_type = result->sync_packet_type;
-    assert(packet_type < SCF_PACKET_TYPES);
+    assert(packet_type < scf_packet_type_count);
 
     size_t msg_len = scf_packet_user_len[packet_type];
     size_t parity_len = scf_packet_fec_len[packet_type] - msg_len;
@@ -279,7 +279,7 @@ void scf_rx(scf_rx_result *result, float signal[SCF_SYM_LEN])
     for (size_t i = 0; i < SYM_PHASES; i++) {
         demodulate(&sym_phase[i]);
 
-        for (size_t pt = 0; pt < SCF_PACKET_TYPES; pt++) {
+        for (size_t pt = 0; pt < scf_packet_type_count; pt++) {
             float sync_weight = 0;
             size_t sync_bin = 0;
             find_sync(

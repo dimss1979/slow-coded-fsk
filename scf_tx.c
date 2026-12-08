@@ -66,9 +66,9 @@ void scf_tx_init(float freq)
 
 bool scf_tx_start(uint8_t *msg, size_t msg_len)
 {
-    size_t packet_type = SCF_PACKET_TYPES;
+    size_t packet_type = scf_packet_type_count;
     size_t msg_fec_len = 0;
-    for (size_t i = 0; i < SCF_PACKET_TYPES; i++) {
+    for (size_t i = 0; i < scf_packet_type_count; i++) {
         if (scf_packet_user_len[i] == msg_len) {
             packet_type = i;
             msg_fec_len = scf_packet_fec_len[i];
@@ -76,7 +76,7 @@ bool scf_tx_start(uint8_t *msg, size_t msg_len)
         }
     }
 
-    if (packet_type >= SCF_PACKET_TYPES)
+    if (packet_type >= scf_packet_type_count)
         return false;
 
     uint8_t msg_fec[SCF_MSG_FEC_MAX];
