@@ -116,9 +116,15 @@ bool run_test(void)
     memset(tx_signal, 0, RX_SIGNAL_LEN * sizeof(tx_signal[0]));
     memset(noise, 0, RX_SIGNAL_LEN * sizeof(noise[0]));
 
-    bool init_ok = scf_packet_init(gsl_rng_get(rng), test_packet_types,
-                                  sizeof(test_packet_types) / sizeof(test_packet_types[0]));
-    assert(init_ok);
+    {
+        uint64_t s = gsl_rng_get(rng);
+        uint8_t seedbuf[8];
+        for (int i = 0; i < 8; i++)
+            seedbuf[i] = (uint8_t)(s >> (56 - 8 * i));
+        bool init_ok = scf_packet_init(seedbuf, sizeof(seedbuf), test_packet_types,
+                                      sizeof(test_packet_types) / sizeof(test_packet_types[0]));
+        assert(init_ok);
+    }
 
     // TX
 

@@ -55,15 +55,10 @@ typedef struct _scf_packet_type {
  *
  * Returns false on invalid parameters.
  *
- * Also, call to change parameters:
- *  - seed for the random code and sync vector generation
- *  - carrier frequency
- *
- * The TX output level is fixed: the baseband envelope has amplitude 1.0
- * and the passband output is scaled after interpolation to a full-scale
- * envelope, i.e. -3 dB RMS.
+ * `seed` points to `seed_len` bytes of seed material (arbitrary length).
+ * It is expanded with SHA-256 using domain-separation info strings.
  */
-bool scf_packet_init(uint64_t seed, const scf_packet_type *types, size_t type_count);
+bool scf_packet_init(const uint8_t *seed, size_t seed_len, const scf_packet_type *types, size_t type_count);
 void scf_tx_init(float freq);
 void scf_rx_init(float freq);
 

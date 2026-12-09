@@ -471,7 +471,7 @@ int main(int argc, char **argv)
     const char *playback_name = DEFAULT_DEVICE;
     const char *symlink = DEFAULT_SYMLINK;
     float freq = DEFAULT_FREQ;
-    uint64_t seed = DEFAULT_SEED;
+    const char *seed_str = NULL;
     pthread_t capture_tid;
     pthread_t pty_tid;
     bool capture_started = false;
@@ -500,11 +500,7 @@ int main(int argc, char **argv)
             }
             break;
         case 's':
-            seed = strtoull(optarg, &end, 0);
-            if (*end != '\0') {
-                fprintf(stderr, "Invalid seed: %s\n", optarg);
-                return 1;
-            }
+            seed_str = optarg;
             break;
         case 'l':
             symlink = optarg;
@@ -529,10 +525,25 @@ int main(int argc, char **argv)
     install_signal_handlers();
     signal(SIGPIPE, SIG_IGN);
 
-    if (!scf_packet_init(seed, default_packet_types,
-                         sizeof(default_packet_types) / sizeof(default_packet_types[0]))) {
-        fprintf(stderr, "Invalid SCF packet type configuration\n");
-        return 1;
+    {
+        const uint8_t *seed_bytes;
+        size_t seed_len;
+        uint8_t default_seed_buf[8];
+        if (seed_str) {
+            seed_bytes = (const uint8_t *)seed_str;
+            seed_len = strlen(seed_str);
+        } else {
+            uint64_t seed = DEFAULT_SEED;
+            for (int i = 0; i < 8; i++)
+                default_seed_buf[i] = (uint8_t)(seed >> (56 - 8 * i));
+            seed_bytes = default_seed_buf;
+            seed_len = sizeof(default_seed_buf);
+        }
+        if (!scf_packet_init(seed_bytes, seed_len, default_packet_types,
+                             sizeof(default_packet_types) / sizeof(default_packet_types[0]))) {
+            fprintf(stderr, "Invalid SCF packet type configuration\n");
+            return 1;
+        }
     }
     scf_tx_init(freq);
     scf_rx_init(freq);

@@ -30,7 +30,11 @@ The receiver downconverts and filters the signal, demodulates it with FFTs at
 four symbol timing phases, searches for the sync vector while estimating and
 compensating carrier-frequency offset (up to +/-200 Hz), then applies the inner
 and outer decoders. The sync vectors, inner codebook and data scrambler are all
-derived from a seed, so **both ends must use the same seed**.
+derived from a seed using SHA-256 with domain-separation info strings (e.g.
+`sync-<user_len>-<fec_len>-<tones>`, `inner-<tones>-<fec_len>`,
+`scrambler-<SCF_MSG_FEC_MAX>`), so **both ends must use the same seed bytes**.
+Seeds of arbitrary length are accepted (not limited to 64 bits). Uniform draws
+use rejection sampling (no modulo bias).
 
 ## Building
 
@@ -67,7 +71,7 @@ scf_alsa [options]
   -C DEVICE   capture device
   -P DEVICE   playback device
   -f HZ       SCF carrier frequency (default: 1900)
-  -s SEED     SCF code seed, must match the other end (default: 777)
+  -s SEED     SCF code seed (arbitrary string), must match the other end (default: 777)
   -l PATH     PTY symlink path (default: /tmp/scf_alsa)
   -x          full duplex (default: half duplex)
   -h          show help
@@ -76,7 +80,7 @@ scf_alsa [options]
 Example:
 
 ```sh
-scf_alsa -d hw:0 -f 1900 -s 777
+scf_alsa -d hw:0 -f 1900 -s "my-secret-seed"
 ```
 
 The companion test client sends one packet or prints received packets:
@@ -115,7 +119,8 @@ static const scf_packet_type types[] = {
     {108, 130}, /* 108 user bytes in a 130-byte RS codeword */
 };
 
-scf_packet_init(777, types, 2); /* seed: must match on both ends */
+const uint8_t seed[] = "my-seed"; /* arbitrary length */
+scf_packet_init(seed, sizeof(seed) - 1, types, 2); /* seed: must match on both ends */
 scf_tx_init(1900.0f);           /* carrier frequency in Hz */
 scf_rx_init(1900.0f);
 

@@ -1,8 +1,10 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdio.h>
 
 #include "scf_private.h"
+#include "sha256.h"
 
 size_t scf_packet_type_count;
 size_t scf_packet_user_len[SCF_PACKET_TYPES_MAX];
@@ -12,21 +14,71 @@ uint32_t scf_packet_sync_vector[SCF_PACKET_TYPES_MAX][SCF_SYNC_LEN];
 uint32_t scf_inner_code[256][SCF_FEC_LEN];
 uint8_t scf_data_scrambler[SCF_MSG_FEC_MAX];
 
-static uint64_t xorshift64(uint64_t *state) {
-    uint64_t x = *state;
+/* DRBG state (SHA-256 counter mode style, expanded per block) */
+typedef struct {
+    const uint8_t *seed;
+    size_t seed_len;
+    char info[128];
+    uint32_t counter;
+    uint8_t block[SHA256_DIGEST_SIZE];
+    size_t pos;
+} drbg_t;
 
-    if (!x)
-        x = 1;
-
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    *state = x;
-
-    return x;
+static void drbg_fill(drbg_t *d)
+{
+    sha256_ctx ctx;
+    uint8_t ctr[4];
+    sha256_init(&ctx);
+    if (d->seed && d->seed_len > 0)
+        sha256_update(&ctx, d->seed, d->seed_len);
+    sha256_update(&ctx, (const uint8_t *)"|", 1);
+    sha256_update(&ctx, (const uint8_t *)d->info, strlen(d->info));
+    sha256_update(&ctx, (const uint8_t *)"|", 1);
+    ctr[0] = (uint8_t)((d->counter >> 24) & 0xFF);
+    ctr[1] = (uint8_t)((d->counter >> 16) & 0xFF);
+    ctr[2] = (uint8_t)((d->counter >> 8) & 0xFF);
+    ctr[3] = (uint8_t)(d->counter & 0xFF);
+    sha256_update(&ctx, ctr, 4);
+    sha256_final(&ctx, d->block);
+    d->pos = 0;
+    d->counter++;
 }
 
-bool scf_packet_init(uint64_t seed, const scf_packet_type *types, size_t type_count)
+static void drbg_init(drbg_t *d, const uint8_t *seed, size_t seed_len, const char *info)
+{
+    d->seed = seed;
+    d->seed_len = seed_len;
+    strncpy(d->info, info, sizeof(d->info) - 1);
+    d->info[sizeof(d->info) - 1] = '\0';
+    d->counter = 0;
+    d->pos = SHA256_DIGEST_SIZE; /* force fill */
+    drbg_fill(d);
+}
+
+static uint8_t drbg_next_byte(drbg_t *d)
+{
+    if (d->pos >= SHA256_DIGEST_SIZE)
+        drbg_fill(d);
+    return d->block[d->pos++];
+}
+
+/* Uniform in [0, bound) without bias using rejection sampling */
+static uint32_t drbg_uniform_below(drbg_t *d, uint32_t bound)
+{
+    if (bound == 0) return 0;
+    if (bound == 1) return 0;
+    uint32_t threshold = (uint32_t)(0x100000000ULL % bound); /* 2^32 mod bound */
+    for (;;) {
+        uint32_t x = ((uint32_t)drbg_next_byte(d) << 24) |
+                     ((uint32_t)drbg_next_byte(d) << 16) |
+                     ((uint32_t)drbg_next_byte(d) << 8)  |
+                     ((uint32_t)drbg_next_byte(d));
+        if (x >= threshold)
+            return x % bound;
+    }
+}
+
+bool scf_packet_init(const uint8_t *seed, size_t seed_len, const scf_packet_type *types, size_t type_count)
 {
     if (!types || type_count == 0 || type_count > SCF_PACKET_TYPES_MAX)
         return false;
@@ -39,9 +91,6 @@ bool scf_packet_init(uint64_t seed, const scf_packet_type *types, size_t type_co
             return false;
         if (fec_len > SCF_MSG_FEC_MAX)
             return false;
-        /* Encoded message (fec_len bytes * SCF_FEC_LEN symbols/byte) must be
-         * at least as long as the sync vector, otherwise sync/data interleaving
-         * breaks (block_len becomes 0). */
         if (fec_len * SCF_FEC_LEN < SCF_SYNC_LEN)
             return false;
         if (user_len >= fec_len)
@@ -56,27 +105,46 @@ bool scf_packet_init(uint64_t seed, const scf_packet_type *types, size_t type_co
 
     scf_filter_init();
 
-    uint64_t xorshift64_state = seed + 1000;
-    for (size_t i = 0; i < 256; i++) {
-        for (size_t j = 0; j < SCF_FEC_LEN; j++) {
-            scf_inner_code[i][j] = xorshift64(&xorshift64_state) % SCF_TONES;
+    /* Inner code: info "inner-<tones>-<fec_len>" */
+    {
+        char info[128];
+        snprintf(info, sizeof(info), "inner-%d-%d", SCF_TONES, SCF_FEC_LEN);
+        drbg_t drbg;
+        drbg_init(&drbg, seed, seed_len, info);
+        for (size_t i = 0; i < 256; i++) {
+            for (size_t j = 0; j < SCF_FEC_LEN; j++) {
+                scf_inner_code[i][j] = drbg_uniform_below(&drbg, (uint32_t)SCF_TONES);
+            }
         }
     }
 
-    xorshift64_state = seed + 2000;
+    /* Sync vectors per packet type: info "sync-<user_len>-<fec_len>-<tones>" */
     for (size_t i = 0; i < SCF_PACKET_TYPES_MAX; i++) {
-        for (size_t j = 0; j < SCF_SYNC_LEN; j++) {
-            if (i < type_count) {
-                scf_packet_sync_vector[i][j] = xorshift64(&xorshift64_state) % SCF_TONES;
-            } else {
+        if (i < type_count) {
+            char info[128];
+            snprintf(info, sizeof(info), "sync-%zu-%zu-%d",
+                     scf_packet_user_len[i], scf_packet_fec_len[i], SCF_TONES);
+            drbg_t drbg;
+            drbg_init(&drbg, seed, seed_len, info);
+            for (size_t j = 0; j < SCF_SYNC_LEN; j++) {
+                scf_packet_sync_vector[i][j] = drbg_uniform_below(&drbg, (uint32_t)SCF_TONES);
+            }
+        } else {
+            for (size_t j = 0; j < SCF_SYNC_LEN; j++) {
                 scf_packet_sync_vector[i][j] = 0;
             }
         }
     }
 
-    xorshift64_state = seed + 3000;
-    for (size_t i = 0; i < SCF_MSG_FEC_MAX; i++) {
-        scf_data_scrambler[i] = xorshift64(&xorshift64_state);
+    /* Scrambler: info "scrambler-<max>" */
+    {
+        char info[128];
+        snprintf(info, sizeof(info), "scrambler-%d", SCF_MSG_FEC_MAX);
+        drbg_t drbg;
+        drbg_init(&drbg, seed, seed_len, info);
+        for (size_t i = 0; i < SCF_MSG_FEC_MAX; i++) {
+            scf_data_scrambler[i] = drbg_next_byte(&drbg);
+        }
     }
 
     return true;
