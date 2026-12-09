@@ -4,7 +4,7 @@
 #include <stdio.h>
 
 #include "scf_private.h"
-#include "sha256.h"
+#include "blake2s.h"
 
 size_t scf_packet_type_count;
 size_t scf_packet_user_len[SCF_PACKET_TYPES_MAX];
@@ -14,32 +14,32 @@ uint32_t scf_packet_sync_vector[SCF_PACKET_TYPES_MAX][SCF_SYNC_LEN];
 uint32_t scf_inner_code[256][SCF_FEC_LEN];
 uint8_t scf_data_scrambler[SCF_MSG_FEC_MAX];
 
-/* PRNG state (SHA-256 counter mode style, expanded per block) */
+/* PRNG state (BLAKE2s-256 counter mode style, expanded per block) */
 typedef struct {
     const uint8_t *seed;
     size_t seed_len;
     char info[128];
     uint32_t counter;
-    uint8_t block[SHA256_DIGEST_SIZE];
+    uint8_t block[BLAKE2S_DIGEST_SIZE];
     size_t pos;
 } scf_prng_t;
 
 static void scf_prng_fill(scf_prng_t *d)
 {
-    sha256_ctx ctx;
+    blake2s_ctx ctx;
     uint8_t ctr[4];
-    sha256_init(&ctx);
+    blake2s_init(&ctx);
     if (d->seed && d->seed_len > 0)
-        sha256_update(&ctx, d->seed, d->seed_len);
-    sha256_update(&ctx, (const uint8_t *)"|", 1);
-    sha256_update(&ctx, (const uint8_t *)d->info, strlen(d->info));
-    sha256_update(&ctx, (const uint8_t *)"|", 1);
+        blake2s_update(&ctx, d->seed, d->seed_len);
+    blake2s_update(&ctx, (const uint8_t *)"|", 1);
+    blake2s_update(&ctx, (const uint8_t *)d->info, strlen(d->info));
+    blake2s_update(&ctx, (const uint8_t *)"|", 1);
     ctr[0] = (uint8_t)((d->counter >> 24) & 0xFF);
     ctr[1] = (uint8_t)((d->counter >> 16) & 0xFF);
     ctr[2] = (uint8_t)((d->counter >> 8) & 0xFF);
     ctr[3] = (uint8_t)(d->counter & 0xFF);
-    sha256_update(&ctx, ctr, 4);
-    sha256_final(&ctx, d->block);
+    blake2s_update(&ctx, ctr, 4);
+    blake2s_final(&ctx, d->block);
     d->pos = 0;
     d->counter++;
 }
@@ -51,13 +51,13 @@ static void scf_prng_init(scf_prng_t *d, const uint8_t *seed, size_t seed_len, c
     strncpy(d->info, info, sizeof(d->info) - 1);
     d->info[sizeof(d->info) - 1] = '\0';
     d->counter = 0;
-    d->pos = SHA256_DIGEST_SIZE; /* force fill */
+    d->pos = BLAKE2S_DIGEST_SIZE; /* force fill */
     scf_prng_fill(d);
 }
 
 static uint8_t scf_prng_next_byte(scf_prng_t *d)
 {
-    if (d->pos >= SHA256_DIGEST_SIZE)
+    if (d->pos >= BLAKE2S_DIGEST_SIZE)
         scf_prng_fill(d);
     return d->block[d->pos++];
 }

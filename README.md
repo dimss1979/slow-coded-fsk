@@ -30,7 +30,7 @@ The receiver downconverts and filters the signal, demodulates it with FFTs at
 four symbol timing phases, searches for the sync vector while estimating and
 compensating carrier-frequency offset (up to +/-200 Hz), then applies the inner
 and outer decoders. The sync vectors, inner codebook and data scrambler are all
-derived from a seed using SHA-256 with domain-separation info strings (e.g.
+derived from a seed using BLAKE2s-256 with domain-separation info strings (e.g.
 `sync-<user_len>-<fec_len>-<tones>`, `inner-<tones>-<fec_len>`,
 `scrambler-<SCF_MSG_FEC_MAX>`), so **both ends must use the same seed bytes**.
 Seeds of arbitrary length are accepted (not limited to 64 bits). Uniform draws
