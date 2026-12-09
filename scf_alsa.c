@@ -33,6 +33,7 @@
 
 static const scf_packet_type default_packet_types[] = {
     {8, 16},
+    {68, 100},
     {108, 130},
 };
 
