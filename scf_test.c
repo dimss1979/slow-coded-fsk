@@ -26,6 +26,7 @@
 
 static scf_packet_type test_packet_types[] = {
     {8, 16},
+    {68, 100},
     {108, 130},
 };
 
