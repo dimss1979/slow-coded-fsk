@@ -31,7 +31,7 @@
 #define DEFAULT_FREQ 1900.0f
 #define DEFAULT_SEED 777ULL
 
-static const scf_packet_type default_packet_types[] = {
+static scf_packet_type default_packet_types[] = {
     {8, 16},
     {68, 100},
     {108, 130},
@@ -544,6 +544,13 @@ int main(int argc, char **argv)
                              sizeof(default_packet_types) / sizeof(default_packet_types[0]))) {
             fprintf(stderr, "Invalid SCF packet type configuration\n");
             return 1;
+        }
+
+        for (size_t i = 0; i < sizeof(default_packet_types) / sizeof(default_packet_types[0]); i++) {
+            printf("Packet type %zu: user_len=%d, fec_len=%d, duration=%d ms\n",
+                   i, default_packet_types[i].user_len,
+                   default_packet_types[i].fec_len,
+                   default_packet_types[i].duration_ms);
         }
     }
     scf_tx_init(freq);

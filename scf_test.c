@@ -24,7 +24,7 @@
 #define RX_SIGNAL_LEN ((START_OFFSET + PKT_LEN + START_OFFSET) * SCF_SYM_LEN) /* samples */
 #define TX_SIGNAL_LEN (PKT_LEN * SCF_SYM_LEN) /* samples */
 
-static const scf_packet_type test_packet_types[] = {
+static scf_packet_type test_packet_types[] = {
     {8, 16},
     {108, 130},
 };
@@ -119,11 +119,22 @@ bool run_test(void)
     {
         uint64_t s = gsl_rng_get(rng);
         uint8_t seedbuf[8];
+        static bool packet_types_printed = false;
         for (int i = 0; i < 8; i++)
             seedbuf[i] = (uint8_t)(s >> (56 - 8 * i));
         bool init_ok = scf_packet_init(seedbuf, sizeof(seedbuf), test_packet_types,
                                       sizeof(test_packet_types) / sizeof(test_packet_types[0]));
         assert(init_ok);
+
+        if (!packet_types_printed) {
+            for (size_t i = 0; i < sizeof(test_packet_types) / sizeof(test_packet_types[0]); i++) {
+                printf("Packet type %zu: user_len=%d, fec_len=%d, duration=%d ms\n",
+                       i, test_packet_types[i].user_len,
+                       test_packet_types[i].fec_len,
+                       test_packet_types[i].duration_ms);
+            }
+            packet_types_printed = true;
+        }
     }
 
     // TX

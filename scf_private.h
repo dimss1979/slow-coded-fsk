@@ -18,6 +18,15 @@ extern uint32_t scf_packet_sync_vector[SCF_PACKET_TYPES_MAX][SCF_SYNC_LEN];
 extern uint32_t scf_inner_code[256][SCF_FEC_LEN];
 extern uint8_t scf_data_scrambler[SCF_MSG_FEC_MAX];
 
+/* Encode a user message of `msg_len` bytes as packet type `packet_type`.
+ *
+ * Writes the encoded FSK symbols to `out` (at least SCF_PKT_MAX entries) and
+ * the symbol count to `out_len`. Returns false on invalid parameters.
+ * Does not depend on the TX state, so it can be used during init.
+ */
+bool scf_packet_encode(size_t packet_type, const uint8_t *msg, size_t msg_len,
+                       uint32_t *out, size_t *out_len);
+
 /* Reed-Solomon outer code: one GF(256) code, hard decision only, no
  * erasures. A codeword is msg_len + parity_len <= SCF_RS_MAX_LEN symbols
  * long and corrects up to parity_len / 2 symbol errors.

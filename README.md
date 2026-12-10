@@ -114,13 +114,14 @@ the API and `scf_test.c` for a complete send/receive loop.
 ```c
 #include "scf.h"
 
-static const scf_packet_type types[] = {
+static scf_packet_type types[] = {
     {8, 16},    /* 8 user bytes in a 16-byte RS codeword */
     {108, 130}, /* 108 user bytes in a 130-byte RS codeword */
 };
 
 const uint8_t seed[] = "my-seed"; /* arbitrary length */
-scf_packet_init(seed, sizeof(seed) - 1, types, 2); /* seed: must match on both ends */
+/* seed: must match on both ends; fills types[i].duration_ms with airtime */
+scf_packet_init(seed, sizeof(seed) - 1, types, 2);
 scf_tx_init(1900.0f);           /* carrier frequency in Hz */
 scf_rx_init(1900.0f);
 
@@ -137,7 +138,8 @@ if (result.got_msg) {
 
 Modem parameters are defined in `scf.h` (tone count, sample rates, symbol
 length, decimation, inner FEC). Packet types are passed to `scf_packet_init()`
-as an array of `(user_len, fec_len)` pairs. Constraints:
+as a mutable array of `(user_len, fec_len)` pairs; on success, init fills in
+`duration_ms` (airtime, measured by encoding a dummy packet). Constraints:
 - `fec_len` <= 255 (Reed-Solomon GF(256) limit)
 - `fec_len` >= `SCF_SYNC_LEN` (40) so the encoded packet is not shorter than the sync vector
 - `user_len` is 1..254 and must be < `fec_len`

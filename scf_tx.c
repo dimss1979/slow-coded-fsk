@@ -67,11 +67,9 @@ void scf_tx_init(float freq)
 bool scf_tx_start(uint8_t *msg, size_t msg_len)
 {
     size_t packet_type = scf_packet_type_count;
-    size_t msg_fec_len = 0;
     for (size_t i = 0; i < scf_packet_type_count; i++) {
         if (scf_packet_user_len[i] == msg_len) {
             packet_type = i;
-            msg_fec_len = scf_packet_fec_len[i];
             break;
         }
     }
@@ -79,36 +77,9 @@ bool scf_tx_start(uint8_t *msg, size_t msg_len)
     if (packet_type >= scf_packet_type_count)
         return false;
 
-    uint8_t msg_fec[SCF_MSG_FEC_MAX];
-    for (size_t i = 0; i < msg_len; i++) {
-        msg_fec[i] = msg[i] ^ scf_data_scrambler[i];
-    }
-    if (scf_rs_encode(msg_fec, msg_len, msg_fec_len - msg_len))
+    if (!scf_packet_encode(packet_type, msg, msg_len, tx_packet, &tx_packet_len))
         return false;
 
-    size_t block_len = (SCF_FEC_LEN * msg_fec_len) / SCF_SYNC_LEN;
-    size_t first_block_len = block_len + (SCF_FEC_LEN * msg_fec_len) % SCF_SYNC_LEN;
-    size_t pos = 0;
-    size_t sync_cnt = first_block_len;
-    size_t sync_i = 0;
-
-    for (size_t j = 0; j < SCF_FEC_LEN; j++) {
-        for (size_t i = 0; i < msg_fec_len; i++) {
-            tx_packet[pos] = scf_inner_code[msg_fec[i]][j];
-            pos++;
-
-            sync_cnt--;
-
-            if (!sync_cnt) {
-                tx_packet[pos] = scf_packet_sync_vector[packet_type][sync_i];
-                pos++;
-                sync_i++;
-                sync_cnt = block_len;
-            }
-        }
-    }
-
-    tx_packet_len = pos;
     tx_packet_pos = 0;
 
     return true;

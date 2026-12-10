@@ -38,8 +38,9 @@ typedef struct _scf_rx_result {
 } scf_rx_result;
 
 typedef struct _scf_packet_type {
-    int user_len; /* User payload length in bytes */
-    int fec_len;  /* Reed-Solomon codeword length in bytes */
+    int user_len;    /* User payload length in bytes */
+    int fec_len;     /* Reed-Solomon codeword length in bytes */
+    int duration_ms; /* Filled by scf_packet_init(): airtime in milliseconds */
 } scf_packet_type;
 
 /* Always call in the beginning of the program
@@ -53,12 +54,16 @@ typedef struct _scf_packet_type {
  *    is not shorter than the sync vector (required for sync/data interleaving)
  *  - user_len must be in [1, 254] and strictly less than fec_len
  *
+ * On success, `types[i].duration_ms` is filled in for every type with the
+ * airtime in milliseconds, obtained by encoding a dummy packet of that type.
+ * The array is therefore not const.
+ *
  * Returns false on invalid parameters.
  *
  * `seed` points to `seed_len` bytes of seed material (arbitrary length).
  * It is expanded with SHA-256 using domain-separation info strings.
  */
-bool scf_packet_init(const uint8_t *seed, size_t seed_len, const scf_packet_type *types, size_t type_count);
+bool scf_packet_init(const uint8_t *seed, size_t seed_len, scf_packet_type *types, size_t type_count);
 void scf_tx_init(float freq);
 void scf_rx_init(float freq);
 
