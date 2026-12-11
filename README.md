@@ -22,7 +22,7 @@ transceivers and very weak-signal reception:
 | Inner code | 8 FSK symbols per byte, random codebook, maximum-likelihood decoding |
 | Outer code | Reed–Solomon over GF(256), hard decision |
 | Framing | 40-symbol pseudorandom sync vector interleaved into every packet |
-| Packet types | 8 user bytes in a 16-byte codeword (4 correctable byte errors), or 108 user bytes in a 130-byte codeword (11 correctable byte errors) |
+| Packet types | 8/16, 10/20, 68/100, or 108/130 bytes (user/RS codeword; 4, 5, 16, or 11 correctable byte errors) |
 | Useful data rate | about 1.9 bit/s (8-byte packets), 4 bit/s (108-byte packets) |
 | TX level | constant envelope, -3 dB RMS full scale |
 
@@ -116,12 +116,14 @@ the API and `scf_test.c` for a complete send/receive loop.
 
 static scf_packet_type types[] = {
     {8, 16},    /* 8 user bytes in a 16-byte RS codeword */
+    {10, 20},   /* 10 user bytes in a 20-byte RS codeword */
+    {68, 100},  /* 68 user bytes in a 100-byte RS codeword */
     {108, 130}, /* 108 user bytes in a 130-byte RS codeword */
 };
 
 const uint8_t seed[] = "my-seed"; /* arbitrary length */
 /* seed: must match on both ends; fills types[i].duration_ms with airtime */
-scf_packet_init(seed, sizeof(seed) - 1, types, 2);
+scf_packet_init(seed, sizeof(seed) - 1, types, 4);
 scf_tx_init(1900.0f);           /* carrier frequency in Hz */
 scf_rx_init(1900.0f);
 
