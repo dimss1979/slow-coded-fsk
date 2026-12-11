@@ -385,8 +385,9 @@ static void *capture_thread(void *arg)
             if (write_all(pty_master_fd, frame, frame_len) < 0)
                 break;
 
-            fprintf(stderr, "RX: %zu byte packet, %u FEC corrections\n",
-                    result.msg_len, result.outer_fec_errors);
+            fprintf(stderr, "RX: %zu byte packet, %u FEC corrections, CFO %+.1f Hz\n",
+                    result.msg_len, result.outer_fec_errors,
+                    (double)result.sync_cfo);
         }
     }
 
