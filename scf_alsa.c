@@ -193,12 +193,6 @@ static int pcm_open(snd_pcm_t **pcm, const char *name, snd_pcm_stream_t stream)
     err = snd_pcm_hw_params_get_period_size(params, &period, NULL);
     if (err < 0)
         goto fail;
-    if (period != ALSA_PERIOD) {
-        fprintf(stderr, "ALSA device %s: period %lu instead of %d frames\n",
-                name, (unsigned long)period, ALSA_PERIOD);
-        err = -EINVAL;
-        goto fail;
-    }
 
     err = snd_pcm_hw_params(*pcm, params);
     if (err < 0)
