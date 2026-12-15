@@ -42,10 +42,4 @@ int scf_rs_encode(uint8_t *codeword, size_t msg_len, size_t parity_len);
  */
 int scf_rs_decode(uint8_t *codeword, size_t msg_len, size_t parity_len);
 
-void scf_filter_init(void);
-void scf_filter_reset_rx(void);
-void scf_filter_reset_tx(void);
-void scf_filter_rx(float _Complex *out, float _Complex *in);
-void scf_filter_tx(float _Complex *out, float _Complex *in);
-
 #endif

@@ -28,8 +28,6 @@ static struct sym_phase sym_phase[SYM_PHASES];
 static fftwf_plan fft_plan;
 static fftwf_complex *fft_buf;
 static complex float input_signal[SCF_BB_SYM_LEN * 2];
-static float carrier_freq;
-static float carrier_phase;
 static float fft_window[SCF_BB_SYM_LEN];
 static size_t demod_buf_idx;
 static unsigned int symbol_counter;
@@ -43,29 +41,6 @@ static const int cfo_bin_min = (int) (cfo_freq_min / cfo_step) + FFT_LEN / 2;
 static const int cfo_bin_max = (int) (cfo_freq_max / cfo_step) + FFT_LEN / 2;
 
 static bool initialized;
-
-static void downconvert(float *signal)
-{
-    memcpy(&input_signal[0], &input_signal[SCF_BB_SYM_LEN], SCF_BB_SYM_LEN * sizeof(input_signal[0]));
-
-    complex float baseband[SCF_SYM_LEN];
-    complex float baseband_filtered[SCF_SYM_LEN];
-    complex float carrier = cexpf(-I * carrier_phase);
-    complex float carrier_step = cexpf(-I * 2.0f * M_PI * carrier_freq * (1.0f / (float) SCF_SRATE));
-    for (size_t i = 0; i < SCF_SYM_LEN; i++) {
-        baseband[i] = signal[i] * carrier;
-        carrier *= carrier_step;
-    }
-    carrier_phase += 2.0f * M_PI * carrier_freq * ((float) SCF_SYM_LEN / (float) SCF_SRATE);
-    while (carrier_phase > 2.0f * M_PI) {
-        carrier_phase -= 2.0f * M_PI;
-    }
-
-    scf_filter_rx(baseband_filtered, baseband);
-    for (size_t i = 0; i < SCF_BB_SYM_LEN; i++) {
-        input_signal[SCF_BB_SYM_LEN + i] = baseband_filtered[i * SCF_DEC_RATIO];
-    }
-}
 
 static void demodulate(struct sym_phase *c)
 {
@@ -228,18 +203,15 @@ static void fft_window_init(void)
     }
 }
 
-void scf_rx_init(float freq)
+void scf_baseband_rx_init(void)
 {
     symbol_counter = 0;
     symbol_skip = 0;
-    carrier_freq = freq;
-    carrier_phase = 0.0f;
     demod_buf_idx = 0;
     memset(input_signal, 0, sizeof(input_signal));
     for (size_t i = 0; i < SYM_PHASES; i++) {
         memset(sym_phase[i].demod_buf, 0, sizeof(sym_phase[i].demod_buf));
     }
-    scf_filter_reset_rx();
 
     if (!initialized) {
         for (size_t i = 0; i < SYM_PHASES; i++) {
@@ -264,12 +236,13 @@ void scf_rx_init(float freq)
     }
 }
 
-void scf_rx(scf_rx_result *result, float signal[SCF_SYM_LEN])
+void scf_baseband_rx(scf_rx_result *result, const float complex in[SCF_BB_SYM_LEN])
 {
     memset(result, 0, sizeof(scf_rx_result));
     result->symbol_counter = symbol_counter;
 
-    downconvert(signal);
+    memcpy(&input_signal[0], &input_signal[SCF_BB_SYM_LEN], SCF_BB_SYM_LEN * sizeof(input_signal[0]));
+    memcpy(&input_signal[SCF_BB_SYM_LEN], in, SCF_BB_SYM_LEN * sizeof(input_signal[0]));
 
     float max_sync_weight = 0;
     size_t max_sync_bin = 0;

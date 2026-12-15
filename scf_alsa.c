@@ -371,7 +371,7 @@ static void *capture_thread(void *arg)
         if (!a->full_duplex && atomic_load(&a->tx_active))
             memset(signal, 0, sizeof(signal));
 
-        scf_rx(&result, signal);
+        scf_passband_rx(&result, signal);
         if (result.got_msg) {
             uint8_t frame[SCF_COBS_FRAME_MAX];
             size_t frame_len = scf_cobs_frame(result.msg, result.msg_len, frame);
@@ -449,7 +449,7 @@ static void *pty_thread(void *arg)
         }
 
         if (atomic_load(&a->tx_active)) {
-            if (!scf_tx(signal)) {
+            if (!scf_passband_tx(signal)) {
                 atomic_store(&a->tx_active, false);
                 memset(signal, 0, sizeof(signal));
             }
@@ -549,8 +549,8 @@ int main(int argc, char **argv)
                    default_packet_types[i].duration_ms);
         }
     }
-    scf_tx_init(freq);
-    scf_rx_init(freq);
+    scf_passband_tx_init(freq);
+    scf_passband_rx_init(freq);
 
     if (pcm_open(&app.capture, capture_name, SND_PCM_STREAM_CAPTURE) < 0)
         return 1;

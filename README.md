@@ -51,7 +51,8 @@ This produces:
 | --- | --- |
 | `scf_alsa` | ALSA sound-card bridge to an asft-compatible pseudo-terminal |
 | `scf_test_alsa` | Test client for that pseudo-terminal |
-| `scf_test` | Monte-Carlo PHY test over simulated AWGN and a CW interferer |
+| `scf_test_baseband` | Monte-Carlo baseband (2 ksps complex) PHY test |
+| `scf_test_passband` | Monte-Carlo passband (8 ksps real) PHY test over AWGN and a CW interferer |
 | `scf_test_reed_solomon` | Reed–Solomon codec self-test |
 
 Use `make clean` to remove build artifacts.
@@ -94,22 +95,30 @@ scf_test_alsa rx [PTY_PATH]
 frames until interrupted and checks their CRC32. The default PTY path is
 `/tmp/scf_alsa`.
 
-## PHY test
+## PHY tests
 
-`scf_test` runs 100 randomized transmissions with a random start offset,
-frequency offset, additive noise and a narrowband interferer, then reports SNR,
+`scf_test_baseband` runs 100 randomized transmissions at baseband (2 ksps complex)
+with a random start offset, frequency offset and additive noise, then reports SNR,
 Eb/N0, sync events, decoding results and packet reception probability.
 
 ```sh
-./scf_test
+./scf_test_baseband
+```
+
+`scf_test_passband` runs the same kind of Monte-Carlo test over the full passband
+path (8 ksps real), including the carrier, up/down conversion and a narrowband
+interferer.
+
+```sh
+./scf_test_passband
 ```
 
 ## Embedding the modem
 
-The core has no ALSA dependency: `scf_packet_init()`, `scf_tx_init()` and
-`scf_rx_init()` set up the codec, then `scf_tx_start()`, `scf_tx()` and
-`scf_rx()` operate on one FSK symbol (1600 samples) at a time. See `scf.h` for
-the API and `scf_test.c` for a complete send/receive loop.
+The core has no ALSA dependency and exposes two API levels.
+
+High-level (passband, 8 ksps real) — this is the usual path. The passband
+functions call the baseband core internally:
 
 ```c
 #include "scf.h"
@@ -124,19 +133,36 @@ static scf_packet_type types[] = {
 const uint8_t seed[] = "my-seed"; /* arbitrary length */
 /* seed: must match on both ends; fills types[i].duration_ms with airtime */
 scf_packet_init(seed, sizeof(seed) - 1, types, 4);
-scf_tx_init(1900.0f);           /* carrier frequency in Hz */
-scf_rx_init(1900.0f);
+scf_passband_tx_init(1900.0f);  /* carrier frequency in Hz */
+scf_passband_rx_init(1900.0f);
 
 scf_tx_start(msg, 8);           /* only the configured packet lengths work */
-while (scf_tx(signal)) {
+while (scf_passband_tx(signal)) {
     /* write signal[0..SCF_SYM_LEN-1] to the audio device */
 }
 
-scf_rx(&result, signal);        /* feed one symbol-length block at a time */
+scf_passband_rx(&result, signal); /* feed one symbol-length block at a time */
 if (result.got_msg) {
     /* result.msg / result.msg_len hold the decoded packet */
 }
 ```
+
+Low-level (baseband, 2 ksps complex) — for custom I/O or channel handling:
+
+```c
+scf_baseband_tx_init();         /* no frequency argument */
+scf_baseband_rx_init();
+
+scf_tx_start(msg, 8);
+while (scf_baseband_tx(bb)) {
+    /* bb[0..SCF_BB_SYM_LEN-1] is a complex baseband symbol */
+}
+
+scf_baseband_rx(&result, bb);   /* feed one baseband symbol at a time */
+```
+
+See `scf.h` for the full API, `scf_test_passband.c` for a complete passband
+loop and `scf_test_baseband.c` for a baseband loop.
 
 Modem parameters are defined in `scf.h` (tone count, sample rates, symbol
 length, decimation, inner FEC). Packet types are passed to `scf_packet_init()`

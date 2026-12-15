@@ -7,8 +7,6 @@
 #define MOD_FILTER_LEN (SCF_BB_SYM_LEN / 20)
 #define FREQ_STEP ((float)SCF_BB_SRATE / SCF_BB_SYM_LEN)
 
-static float carrier_freq;
-static float carrier_phase;
 static float baseband_phase;
 
 static float mod_filter_buf[MOD_FILTER_LEN];
@@ -49,15 +47,12 @@ static void mod_filter_init(void)
     }
 }
 
-void scf_tx_init(float freq)
+void scf_baseband_tx_init(void)
 {
     mod_filter_init();
     memset(mod_filter_buf, 0, sizeof(mod_filter_buf));
     mod_filter_idx = 0;
-    scf_filter_reset_tx();
 
-    carrier_freq = freq;
-    carrier_phase = 0.0f;
     baseband_phase = 0.0f;
 
     tx_packet_len = 0;
@@ -85,11 +80,8 @@ bool scf_tx_start(uint8_t *msg, size_t msg_len)
     return true;
 }
 
-bool scf_tx(float signal[SCF_SYM_LEN])
+bool scf_baseband_tx(float complex out[SCF_BB_SYM_LEN])
 {
-    complex float baseband[SCF_SYM_LEN] = {0};
-    complex float baseband_filtered[SCF_SYM_LEN] = {0};
-
     if (tx_packet_pos >= tx_packet_len)
         return false;
 
@@ -99,7 +91,7 @@ bool scf_tx(float signal[SCF_SYM_LEN])
     float freq = FREQ_STEP * ((float) symbol + 0.5f - (float) SCF_TONES / 2.0f);
 
     for (size_t i = 0; i < SCF_BB_SYM_LEN; i++) {
-        baseband[i * SCF_DEC_RATIO] = (complex float) (sinf(baseband_phase) + I * cosf(baseband_phase));
+        out[i] = cosf(baseband_phase) + I * sinf(baseband_phase);
 
         baseband_phase += 2.0f * M_PI * mod_filter(freq) * (1.0f / SCF_BB_SRATE);
         while (baseband_phase > 2.0f * M_PI) {
@@ -108,23 +100,6 @@ bool scf_tx(float signal[SCF_SYM_LEN])
         while (baseband_phase < -2.0f * M_PI) {
             baseband_phase += 2.0f * M_PI;
         }
-    }
-
-    scf_filter_tx(baseband_filtered, baseband);
-
-    for (size_t i = 0; i < SCF_SYM_LEN; i++) {
-        carrier_phase += 2.0f * M_PI * carrier_freq * (1.0f / SCF_SRATE);
-        while (carrier_phase > 2.0f * M_PI) {
-            carrier_phase -= 2.0f * M_PI;
-        }
-
-        /* Zero-stuffed interpolation by SCF_DEC_RATIO through a
-         * unity-gain filter attenuates the envelope by
-         * 1/SCF_DEC_RATIO; compensate so the passband envelope is
-         * 1.0 (constant-envelope -3 dB RMS output).
-         */
-        complex float bb = baseband_filtered[i] * (float) SCF_DEC_RATIO;
-        signal[i] = crealf(bb) * sinf(carrier_phase) - cimagf(bb) * cosf(carrier_phase);
     }
 
     return true;

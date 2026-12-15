@@ -147,8 +147,6 @@ bool scf_packet_init(const uint8_t *seed, size_t seed_len, scf_packet_type *type
         scf_packet_fec_len[i] = types[i].fec_len;
     }
 
-    scf_filter_init();
-
     /* Inner code: info "inner-<tones>-<fec_len>" */
     {
         char info[128];

@@ -2,15 +2,13 @@
 #include <stdint.h>
 #include <inttypes.h>
 #include <string.h>
-#include <fcntl.h>
-#include <unistd.h>
 #include <math.h>
 #include <stdlib.h>
+#include <complex.h>
 #include <gsl/gsl_rng.h>
 #include <gsl/gsl_randist.h>
 #include <time.h>
 #include <assert.h>
-#include <sys/random.h>
 #include <stdbool.h>
 
 #include "scf.h"
@@ -18,11 +16,10 @@
 #define MSG_RAW_LEN 108 /* bytes */
 #define MSG_FEC_LEN 130 /* bytes */
 #define START_OFFSET 20 /* symbols */
-#define CARRIER_FREQ 1900.0f /* Hz*/
+#define CARRIER_FREQ 1900.0f /* Hz (informational; baseband has no carrier) */
 
 #define PKT_LEN (SCF_SYNC_LEN + SCF_FEC_LEN * MSG_FEC_LEN) /* symbols */
-#define RX_SIGNAL_LEN ((START_OFFSET + PKT_LEN + START_OFFSET) * SCF_SYM_LEN) /* samples */
-#define TX_SIGNAL_LEN (PKT_LEN * SCF_SYM_LEN) /* samples */
+#define RX_SYMBOLS (START_OFFSET + PKT_LEN + START_OFFSET)
 
 static scf_packet_type test_packet_types[] = {
     {8, 16},
@@ -31,19 +28,17 @@ static scf_packet_type test_packet_types[] = {
     {108, 130},
 };
 
-gsl_rng *rng;
+static gsl_rng *rng;
 
-uint8_t tx_message[MSG_RAW_LEN];
-uint32_t tx_packet[SCF_PKT_MAX];
-float *tx_signal;
-float *noise;
-float *rx_signal;
-uint8_t rx_message[MSG_RAW_LEN];
+static uint8_t tx_message[MSG_RAW_LEN];
+static complex float *tx_signal;
+static complex float *noise;
+static complex float *rx_signal;
 
-int wrong_len = 0;
-int wrong_msg = 0;
+static int wrong_len = 0;
+static int wrong_msg = 0;
 
-uint64_t get_msec(void)
+static uint64_t get_msec(void)
 {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
@@ -51,72 +46,43 @@ uint64_t get_msec(void)
     return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-void dump_signal(char *filename, float *signal, size_t len)
-{
-    int f = open(filename, O_CREAT | O_TRUNC | O_RDWR, S_IRUSR | S_IWUSR);
-    if (f < 0) {
-        return;
-    }
-
-    for (size_t i = 0; i < len; i++) {
-        ssize_t rv = write(f, &signal[i], sizeof(signal[i]));
-        if (rv != sizeof(signal[i])) {
-            break;
-        }
-    }
-
-    close(f);
-}
-
-void generate_message(uint8_t *msg)
+static void generate_message(uint8_t *msg)
 {
     for (size_t i = 0; i < MSG_RAW_LEN; i++) {
         msg[i] = gsl_rng_get(rng);
     }
 }
 
-void add_awgn(float *out, size_t len, float sigma)
+static void add_awgn(complex float *out, size_t len, float sigma)
 {
     for (size_t i = 0; i < len; i++) {
-        out[i] += gsl_ran_gaussian(rng, sigma);
+        out[i] += gsl_ran_gaussian(rng, sigma) + I * gsl_ran_gaussian(rng, sigma);
     }
 }
 
-void add_cw_interferer(float *out, size_t len, float freq, float amplitude)
-{
-    float phase = 0.0f;
-
-    for (size_t i = 0; i < len; i++) {
-        out[i] += amplitude * sinf(phase);
-        phase += 2.0f * M_PI * freq * (1.0f / (float) SCF_SRATE);
-        if (phase > 2.0f * M_PI) {
-            phase -= 2.0f * M_PI;
-        }
-    }
-}
-
-void add_signal(float *out, float *in1, float *in2, size_t len)
+static void add_signal(complex float *out, complex float *in1, complex float *in2, size_t len)
 {
     for (size_t i = 0; i < len; i++) {
         out[i] = in1[i] + in2[i];
     }
 }
 
-float measure_power(float *signal, size_t len)
+static float measure_power(complex float *signal, size_t len)
 {
     double energy = 0.0f;
 
     for (size_t i = 0; i < len; i++) {
-        energy += signal[i] * signal[i];
+        energy += crealf(signal[i]) * crealf(signal[i]) + cimagf(signal[i]) * cimagf(signal[i]);
     }
 
     return energy / (double) len;
 }
 
-bool run_test(void)
+static bool run_test(void)
 {
-    memset(tx_signal, 0, RX_SIGNAL_LEN * sizeof(tx_signal[0]));
-    memset(noise, 0, RX_SIGNAL_LEN * sizeof(noise[0]));
+    size_t tx_len = RX_SYMBOLS * SCF_BB_SYM_LEN;
+    memset(tx_signal, 0, tx_len * sizeof(tx_signal[0]));
+    memset(noise, 0, tx_len * sizeof(noise[0]));
 
     {
         uint64_t s = gsl_rng_get(rng);
@@ -139,59 +105,66 @@ bool run_test(void)
         }
     }
 
-    // TX
-
-    size_t tx_rand_delay = gsl_rng_uniform_int(rng, SCF_SYM_LEN) + START_OFFSET * SCF_SYM_LEN;
+    /* TX */
+    size_t tx_rand_delay = gsl_rng_uniform_int(rng, SCF_BB_SYM_LEN) + START_OFFSET * SCF_BB_SYM_LEN;
     float tx_rand_freq_offset = (gsl_rng_uniform(rng) - 0.5f) * 2.0f * 200.0f;
 
-    scf_tx_init(CARRIER_FREQ + tx_rand_freq_offset);
+    scf_baseband_tx_init();
     generate_message(tx_message);
     bool tx_started = scf_tx_start(tx_message, MSG_RAW_LEN);
     assert(tx_started);
 
     size_t signal_i = tx_rand_delay;
     for (size_t i = 0; i < PKT_LEN; i++) {
-        bool tx_ok = scf_tx(&tx_signal[signal_i]);
+        bool tx_ok = scf_baseband_tx(&tx_signal[signal_i]);
         assert(tx_ok);
-        signal_i += SCF_SYM_LEN;
+        signal_i += SCF_BB_SYM_LEN;
     }
-    bool tx_ok = scf_tx(&tx_signal[0]);
-    assert(!tx_ok);
+    {
+        complex float tmp[SCF_BB_SYM_LEN];
+        bool tx_ok = scf_baseband_tx(tmp);
+        assert(!tx_ok);
+    }
 
-    //dump_signal("dump_tx_signal.raw", tx_signal, RX_SIGNAL_LEN);
-    //exit(1);
+    /* Apply CFO as complex phase rotation at baseband sample rate. */
+    float cfo_phase = 0.0f;
+    for (size_t i = 0; i < tx_len; i++) {
+        tx_signal[i] *= cexpf(I * cfo_phase);
+        cfo_phase += 2.0f * M_PI * tx_rand_freq_offset * (1.0f / (float) SCF_BB_SRATE);
+        if (cfo_phase > 2.0f * M_PI)
+            cfo_phase -= 2.0f * M_PI;
+        if (cfo_phase < -2.0f * M_PI)
+            cfo_phase += 2.0f * M_PI;
+    }
 
-    float signal_power = measure_power(&tx_signal[tx_rand_delay], TX_SIGNAL_LEN);
+    float signal_power = measure_power(&tx_signal[tx_rand_delay], PKT_LEN * SCF_BB_SYM_LEN);
 
-    // Channel
-
-    add_awgn(noise, RX_SIGNAL_LEN, 10.8f);
-    add_cw_interferer(noise, RX_SIGNAL_LEN, CARRIER_FREQ, 0.0001f);
-    float noise_power = measure_power(&noise[tx_rand_delay], TX_SIGNAL_LEN);
+    /* Channel */
+    /* Complex AWGN. Baseband path has no RX band-limit filter; this noise
+     * level targets roughly 50% packet reception. */
+    add_awgn(noise, tx_len, 7.65f);
+    float noise_power = measure_power(&noise[tx_rand_delay], PKT_LEN * SCF_BB_SYM_LEN);
 
     float snr = 10.0f * log10f(signal_power / noise_power);
-    const float user_bitrate = (8.0f * MSG_RAW_LEN * SCF_SRATE) / ((float)PKT_LEN * SCF_SYM_LEN);
-    float channel_bandwidth = (float) SCF_SRATE / 2.0f;
+    const float user_bitrate = (8.0f * MSG_RAW_LEN * SCF_BB_SRATE) / ((float)PKT_LEN * SCF_BB_SYM_LEN);
+    /* Complex baseband noise spans the full SCF_BB_SRATE bandwidth; unlike a
+     * real passband signal, its bandwidth is not Fs/2. */
+    float channel_bandwidth = (float) SCF_BB_SRATE;
     float ebno = snr - 10.0f * log10f(user_bitrate / channel_bandwidth);
+    (void)CARRIER_FREQ;
     printf(" snr: %f dB\n", snr);
     printf("ebno: %f dB\n", ebno);
 
-    add_signal(rx_signal, tx_signal, noise, RX_SIGNAL_LEN);
-    //dump_signal("dump_rx_signal.raw", rx_signal, SIGNAL_LEN);
+    add_signal(rx_signal, tx_signal, noise, tx_len);
 
-    // RX
-
-    scf_rx_init(CARRIER_FREQ);
+    /* RX */
+    scf_baseband_rx_init();
     bool message_is_decoded = false;
     uint64_t decoder_time_start = get_msec();
 
-    for (
-        size_t i = 0;
-        i < RX_SIGNAL_LEN - SCF_SYM_LEN;
-        i += SCF_SYM_LEN
-    ) {
+    for (size_t i = 0; i + SCF_BB_SYM_LEN <= tx_len; i += SCF_BB_SYM_LEN) {
         scf_rx_result result;
-        scf_rx(&result, &rx_signal[i]);
+        scf_baseband_rx(&result, &rx_signal[i]);
 
         if (result.got_sync) {
             printf(" +++ Sync at %zu weight %f cfo %f phase %zu, packet type %zu\n",
@@ -221,11 +194,12 @@ bool run_test(void)
     return message_is_decoded;
 }
 
-int main(int argc, char **argv)
+int main(void)
 {
-    tx_signal = calloc(RX_SIGNAL_LEN, sizeof(tx_signal[0]));
-    noise = calloc(RX_SIGNAL_LEN, sizeof(noise[0]));
-    rx_signal = calloc(RX_SIGNAL_LEN, sizeof(rx_signal[0]));
+    size_t len = RX_SYMBOLS * SCF_BB_SYM_LEN;
+    tx_signal = calloc(len, sizeof(tx_signal[0]));
+    noise = calloc(len, sizeof(noise[0]));
+    rx_signal = calloc(len, sizeof(rx_signal[0]));
 
     assert(tx_signal);
     assert(noise);
@@ -250,4 +224,10 @@ int main(int argc, char **argv)
     printf("Packet reception probability %f\n", reception_probability);
     printf("Wrong message length: %i\n", wrong_len);
     printf("Wrong message: %i\n", wrong_msg);
+
+    free(tx_signal);
+    free(noise);
+    free(rx_signal);
+    gsl_rng_free(rng);
+    return 0;
 }

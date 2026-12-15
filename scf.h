@@ -1,6 +1,7 @@
 #ifndef SCF_H
 #define SCF_H
 
+#include <complex.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -64,19 +65,28 @@ typedef struct _scf_packet_type {
  * It is expanded with SHA-256 using domain-separation info strings.
  */
 bool scf_packet_init(const uint8_t *seed, size_t seed_len, scf_packet_type *types, size_t type_count);
-void scf_tx_init(float freq);
-void scf_rx_init(float freq);
 
-/* TX: start message transmission */
+/* Low-level API: baseband core (2 ksps complex). No frequency argument. */
+void scf_baseband_tx_init(void);
+void scf_baseband_rx_init(void);
+
+/* TX: start message transmission (shared by both API levels) */
 bool scf_tx_start(uint8_t *msg, size_t msg_len);
 
-/* TX: generate a passband FSK signal of a single symbol length */
-/* Call repeatedly for each FSK symbol in the packet */
-bool scf_tx(float signal[SCF_SYM_LEN]);
+/* TX: generate one baseband FSK symbol. Returns false when packet is exhausted. */
+bool scf_baseband_tx(float complex out[SCF_BB_SYM_LEN]);
 
-/* RX: decode a message from a passband FSK signal */
-/* The result structure is filled according to decoding outcome */
-/* Call repeatedly for each passband signal portion of an FSK symbol length */
-void scf_rx(scf_rx_result *result, float signal[SCF_SYM_LEN]);
+/* RX: decode one baseband FSK symbol. Result is filled according to outcome. */
+void scf_baseband_rx(scf_rx_result *result, const float complex in[SCF_BB_SYM_LEN]);
+
+/* High-level API: passband (8 ksps real). Calls the baseband API internally. */
+void scf_passband_tx_init(float freq_hz);
+void scf_passband_rx_init(float freq_hz);
+
+/* TX: generate one passband FSK symbol. Returns false when packet is exhausted. */
+bool scf_passband_tx(float out[SCF_SYM_LEN]);
+
+/* RX: decode one passband FSK symbol. Result is filled according to outcome. */
+void scf_passband_rx(scf_rx_result *result, const float in[SCF_SYM_LEN]);
 
 #endif
