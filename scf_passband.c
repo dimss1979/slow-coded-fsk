@@ -2,18 +2,39 @@
 #include <fftw3.h>
 #include <assert.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "scf_private.h"
 
-#define FIR_FFT_LEN 2048
-_Static_assert(SCF_SYM_LEN + SCF_FIR_LEN_RF - 1 <= FIR_FFT_LEN, "Invalid FFT length");
+#define STAGE1_FFT_LEN 2048
+#define STAGE2_FFT_LEN 16384
 
-/* Low-pass FIR filter for decimation and interpolation.
- * The cutoff is the Nyquist frequency of the decimated baseband.
+_Static_assert(SCF_IF_SYM_LEN + SCF_FIR_LEN_STAGE1 - 1 <= STAGE1_FFT_LEN,
+    "Invalid stage 1 FFT length");
+_Static_assert(SCF_SYM_LEN + SCF_FIR_LEN_STAGE2 - 1 <= STAGE2_FFT_LEN,
+    "Invalid stage 2 FFT length");
+
+typedef struct {
+    size_t sym_len;
+    size_t fir_len;
+    size_t fft_len;
+    fftwf_complex *fft_in;
+    fftwf_complex *fft_kernel_fd;
+    fftwf_complex *fft_fd;
+    fftwf_complex *fft_out;
+    fftwf_plan fft;
+    fftwf_plan ifft;
+} scf_filter_stage_t;
+
+/* Low-pass FIR filters for decimation and interpolation.
+ * Stage 1: baseband (2 kHz) <-> IF (8 kHz), cutoff at baseband Nyquist.
+ * Stage 2: IF (8 kHz) <-> passband (48 kHz), cutoff at IF Nyquist.
  */
-static fftwf_complex *fft_in_rx, *fft_in_tx, *fft_kernel_fd, *fft_fd, *fft_out;
-static fftwf_plan fft, ifft;
+static scf_filter_stage_t stage1_rx;
+static scf_filter_stage_t stage1_tx;
+static scf_filter_stage_t stage2_rx;
+static scf_filter_stage_t stage2_tx;
 
 static unsigned int filter_initialized;
 
@@ -24,17 +45,18 @@ static float rx_carrier_phase;
 
 /* FIR coefficients: Blackman-windowed sinc low pass filter,
  * normalized to unity DC gain.
+ * norm_cutoff is cutoff_hz / sample_rate.
  */
-static void fir_kernel_init(complex float *kernel)
+static void fir_kernel_init(complex float *kernel, size_t fir_len, double norm_cutoff)
 {
-    const double bb_srate = (double) SCF_SRATE / (double) SCF_DEC_RATIO;
-    const double norm_cutoff = bb_srate / 2.0 / (double) SCF_SRATE;
-    const double half = (SCF_FIR_LEN_RF - 1) / 2.0;
-    const double window_step = 2.0 * M_PI / (SCF_FIR_LEN_RF - 1);
-    double coeff[SCF_FIR_LEN_RF];
+    const double half = ((double) fir_len - 1.0) / 2.0;
+    const double window_step = 2.0 * M_PI / ((double) fir_len - 1.0);
+    double *coeff = calloc(fir_len, sizeof(coeff[0]));
     double dc_gain = 0.0;
 
-    for (size_t i = 0; i < SCF_FIR_LEN_RF; i++) {
+    assert(coeff);
+
+    for (size_t i = 0; i < fir_len; i++) {
         double t = (double) i - half;
         double sinc = t == 0.0
             ? 1.0
@@ -47,32 +69,74 @@ static void fir_kernel_init(complex float *kernel)
         dc_gain += coeff[i];
     }
 
-    for (size_t i = 0; i < SCF_FIR_LEN_RF; i++) {
-        kernel[i] = coeff[i] / dc_gain;
+    for (size_t i = 0; i < fir_len; i++) {
+        kernel[i] = (float) (coeff[i] / dc_gain);
     }
+
+    free(coeff);
 }
 
-static void scf_filter_internal(complex float *out, const complex float *in, fftwf_complex *fft_in)
+static void scf_filter_stage_init(scf_filter_stage_t *stage, size_t sym_len,
+                                  size_t fir_len, size_t fft_len,
+                                  double norm_cutoff)
+{
+    fftwf_complex *kernel_td;
+
+    stage->sym_len = sym_len;
+    stage->fir_len = fir_len;
+    stage->fft_len = fft_len;
+
+    stage->fft_in = fftwf_alloc_complex(fft_len);
+    stage->fft_kernel_fd = fftwf_alloc_complex(fft_len);
+    stage->fft_fd = fftwf_alloc_complex(fft_len);
+    stage->fft_out = fftwf_alloc_complex(fft_len);
+    kernel_td = fftwf_alloc_complex(fft_len);
+    assert(stage->fft_in && stage->fft_kernel_fd && stage->fft_fd && stage->fft_out && kernel_td);
+
+    stage->fft = fftwf_plan_dft_1d((int) fft_len, stage->fft_in, stage->fft_fd,
+                                    FFTW_FORWARD, FFTW_ESTIMATE);
+    stage->ifft = fftwf_plan_dft_1d((int) fft_len, stage->fft_fd, stage->fft_out,
+                                     FFTW_BACKWARD, FFTW_ESTIMATE);
+    assert(stage->fft && stage->ifft);
+
+    for (size_t i = 0; i < fft_len; i++) {
+        kernel_td[i] = 0.0f;
+        stage->fft_in[i] = 0.0f;
+    }
+
+    fir_kernel_init(kernel_td, fir_len, norm_cutoff);
+    fftwf_execute_dft(stage->fft, kernel_td, stage->fft_kernel_fd);
+
+    fftwf_free(kernel_td);
+}
+
+static void scf_filter_stage_reset(scf_filter_stage_t *stage)
+{
+    memset(stage->fft_in, 0, stage->fft_len * sizeof(stage->fft_in[0]));
+}
+
+static void scf_filter_internal(complex float *out, const complex float *in,
+                                scf_filter_stage_t *stage)
 {
     assert(filter_initialized);
 
-    for (size_t i = 0; i < FIR_FFT_LEN - SCF_SYM_LEN; i++) {
-        fft_in[i] = fft_in[i + SCF_SYM_LEN];
+    for (size_t i = 0; i < stage->fft_len - stage->sym_len; i++) {
+        stage->fft_in[i] = stage->fft_in[i + stage->sym_len];
     }
-    for (size_t i = 0; i < SCF_SYM_LEN; i++) {
-        fft_in[FIR_FFT_LEN - SCF_SYM_LEN + i] = in[i];
-    }
-
-    fftwf_execute_dft(fft, fft_in, fft_fd);
-
-    for (size_t i = 0; i < FIR_FFT_LEN; i++) {
-        fft_fd[i] *= fft_kernel_fd[i];
+    for (size_t i = 0; i < stage->sym_len; i++) {
+        stage->fft_in[stage->fft_len - stage->sym_len + i] = in[i];
     }
 
-    fftwf_execute(ifft);
+    fftwf_execute_dft(stage->fft, stage->fft_in, stage->fft_fd);
 
-    for (size_t i = 0; i < SCF_SYM_LEN; i++) {
-        out[i] = fft_out[FIR_FFT_LEN - SCF_SYM_LEN + i] / (float) FIR_FFT_LEN;
+    for (size_t i = 0; i < stage->fft_len; i++) {
+        stage->fft_fd[i] *= stage->fft_kernel_fd[i];
+    }
+
+    fftwf_execute(stage->ifft);
+
+    for (size_t i = 0; i < stage->sym_len; i++) {
+        out[i] = stage->fft_out[stage->fft_len - stage->sym_len + i] / (float) stage->fft_len;
     }
 }
 
@@ -81,27 +145,18 @@ static void scf_passband_filter_init(void)
     if (filter_initialized)
         return;
 
-    fft_in_rx = fftwf_alloc_complex(FIR_FFT_LEN);
-    fft_in_tx = fftwf_alloc_complex(FIR_FFT_LEN);
-    fft_kernel_fd = fftwf_alloc_complex(FIR_FFT_LEN);
-    fft_fd = fftwf_alloc_complex(FIR_FFT_LEN);
-    fft_out = fftwf_alloc_complex(FIR_FFT_LEN);
-    assert(fft_in_rx && fft_in_tx && fft_kernel_fd && fft_fd && fft_out);
-
-    fft = fftwf_plan_dft_1d(FIR_FFT_LEN, fft_in_rx, fft_fd, FFTW_FORWARD, FFTW_ESTIMATE);
-    ifft = fftwf_plan_dft_1d(FIR_FFT_LEN, fft_fd, fft_out, FFTW_BACKWARD, FFTW_ESTIMATE);
-    assert(fft && ifft);
-
-    fir_kernel_init(fft_in_rx);
-    for (size_t i = SCF_FIR_LEN_RF; i < FIR_FFT_LEN; i++) {
-        fft_in_rx[i] = 0.0f;
-    }
-    fftwf_execute_dft(fft, fft_in_rx, fft_kernel_fd);
-
-    for (size_t i = 0; i < FIR_FFT_LEN; i++) {
-        fft_in_rx[i] = 0.0f;
-        fft_in_tx[i] = 0.0f;
-    }
+    scf_filter_stage_init(&stage1_rx, SCF_IF_SYM_LEN, SCF_FIR_LEN_STAGE1,
+                          STAGE1_FFT_LEN,
+                          ((double) SCF_BB_SRATE / 2.0) / (double) SCF_IF_SRATE);
+    scf_filter_stage_init(&stage1_tx, SCF_IF_SYM_LEN, SCF_FIR_LEN_STAGE1,
+                          STAGE1_FFT_LEN,
+                          ((double) SCF_BB_SRATE / 2.0) / (double) SCF_IF_SRATE);
+    scf_filter_stage_init(&stage2_rx, SCF_SYM_LEN, SCF_FIR_LEN_STAGE2,
+                          STAGE2_FFT_LEN,
+                          ((double) SCF_IF_SRATE / 2.0) / (double) SCF_SRATE);
+    scf_filter_stage_init(&stage2_tx, SCF_SYM_LEN, SCF_FIR_LEN_STAGE2,
+                          STAGE2_FFT_LEN,
+                          ((double) SCF_IF_SRATE / 2.0) / (double) SCF_SRATE);
 
     filter_initialized = 1;
 }
@@ -109,14 +164,16 @@ static void scf_passband_filter_init(void)
 static void scf_passband_reset_rx(void)
 {
     if (filter_initialized) {
-        memset(fft_in_rx, 0, FIR_FFT_LEN * sizeof(fft_in_rx[0]));
+        scf_filter_stage_reset(&stage1_rx);
+        scf_filter_stage_reset(&stage2_rx);
     }
 }
 
 static void scf_passband_reset_tx(void)
 {
     if (filter_initialized) {
-        memset(fft_in_tx, 0, FIR_FFT_LEN * sizeof(fft_in_tx[0]));
+        scf_filter_stage_reset(&stage1_tx);
+        scf_filter_stage_reset(&stage2_tx);
     }
 }
 
@@ -140,18 +197,29 @@ void scf_passband_rx_init(float freq_hz)
 
 bool scf_passband_tx(float out[SCF_SYM_LEN])
 {
-    complex float baseband[SCF_SYM_LEN] = {0};
-    complex float baseband_filtered[SCF_SYM_LEN] = {0};
+    complex float baseband_if[SCF_IF_SYM_LEN] = {0};
+    complex float baseband_if_filtered[SCF_IF_SYM_LEN] = {0};
+    complex float baseband_pb[SCF_SYM_LEN] = {0};
+    complex float baseband_pb_filtered[SCF_SYM_LEN] = {0};
     complex float bb_symbol[SCF_BB_SYM_LEN];
 
     if (!scf_baseband_tx(bb_symbol))
         return false;
 
+    /* Stage 1: 2 kHz -> 8 kHz complex interpolation. */
     for (size_t i = 0; i < SCF_BB_SYM_LEN; i++) {
-        baseband[i * SCF_DEC_RATIO] = bb_symbol[i];
+        baseband_if[i * SCF_STAGE1_RATIO] = bb_symbol[i];
+    }
+    scf_filter_internal(baseband_if_filtered, baseband_if, &stage1_tx);
+    for (size_t i = 0; i < SCF_IF_SYM_LEN; i++) {
+        baseband_if_filtered[i] *= (float) SCF_STAGE1_RATIO;
     }
 
-    scf_filter_internal(baseband_filtered, baseband, fft_in_tx);
+    /* Stage 2: 8 kHz -> 48 kHz complex interpolation. */
+    for (size_t i = 0; i < SCF_IF_SYM_LEN; i++) {
+        baseband_pb[i * SCF_STAGE2_RATIO] = baseband_if_filtered[i];
+    }
+    scf_filter_internal(baseband_pb_filtered, baseband_pb, &stage2_tx);
 
     for (size_t i = 0; i < SCF_SYM_LEN; i++) {
         tx_carrier_phase += 2.0f * M_PI * tx_carrier_freq * (1.0f / SCF_SRATE);
@@ -159,12 +227,11 @@ bool scf_passband_tx(float out[SCF_SYM_LEN])
             tx_carrier_phase -= 2.0f * M_PI;
         }
 
-        /* Zero-stuffed interpolation by SCF_DEC_RATIO through a
+        /* Zero-stuffed interpolation by SCF_STAGE2_RATIO through a
          * unity-gain filter attenuates the envelope by
-         * 1/SCF_DEC_RATIO; compensate so the passband envelope is
-         * 1.0 (constant-envelope -3 dB RMS output).
+         * 1/SCF_STAGE2_RATIO. Stage 1 gain was already compensated.
          */
-        complex float bb = baseband_filtered[i] * (float) SCF_DEC_RATIO;
+        complex float bb = baseband_pb_filtered[i] * (float) SCF_STAGE2_RATIO;
         out[i] = crealf(bb) * cosf(tx_carrier_phase) - cimagf(bb) * sinf(tx_carrier_phase);
     }
 
@@ -173,14 +240,16 @@ bool scf_passband_tx(float out[SCF_SYM_LEN])
 
 void scf_passband_rx(scf_rx_result *result, const float in[SCF_SYM_LEN])
 {
-    complex float baseband[SCF_SYM_LEN];
-    complex float baseband_filtered[SCF_SYM_LEN];
+    complex float baseband_pb[SCF_SYM_LEN];
+    complex float baseband_pb_filtered[SCF_SYM_LEN];
+    complex float baseband_if[SCF_IF_SYM_LEN];
+    complex float baseband_if_filtered[SCF_IF_SYM_LEN];
     complex float bb_symbol[SCF_BB_SYM_LEN];
     complex float carrier = cexpf(-I * rx_carrier_phase);
     complex float carrier_step = cexpf(-I * 2.0f * M_PI * rx_carrier_freq * (1.0f / (float) SCF_SRATE));
 
     for (size_t i = 0; i < SCF_SYM_LEN; i++) {
-        baseband[i] = in[i] * carrier;
+        baseband_pb[i] = in[i] * carrier;
         carrier *= carrier_step;
     }
     rx_carrier_phase += 2.0f * M_PI * rx_carrier_freq * ((float) SCF_SYM_LEN / (float) SCF_SRATE);
@@ -188,10 +257,16 @@ void scf_passband_rx(scf_rx_result *result, const float in[SCF_SYM_LEN])
         rx_carrier_phase -= 2.0f * M_PI;
     }
 
-    scf_filter_internal(baseband_filtered, baseband, fft_in_rx);
+    /* Stage 2: 48 kHz -> 8 kHz decimation. */
+    scf_filter_internal(baseband_pb_filtered, baseband_pb, &stage2_rx);
+    for (size_t i = 0; i < SCF_IF_SYM_LEN; i++) {
+        baseband_if[i] = baseband_pb_filtered[i * SCF_STAGE2_RATIO];
+    }
 
+    /* Stage 1: 8 kHz -> 2 kHz decimation. */
+    scf_filter_internal(baseband_if_filtered, baseband_if, &stage1_rx);
     for (size_t i = 0; i < SCF_BB_SYM_LEN; i++) {
-        bb_symbol[i] = baseband_filtered[i * SCF_DEC_RATIO];
+        bb_symbol[i] = baseband_if_filtered[i * SCF_STAGE1_RATIO];
     }
 
     scf_baseband_rx(result, bb_symbol);

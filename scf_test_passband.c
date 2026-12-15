@@ -144,7 +144,9 @@ static bool run_test(void)
     float signal_power = measure_power(&tx_signal[tx_rand_delay], TX_SIGNAL_LEN);
 
     /* Channel */
-    add_awgn(noise, RX_SIGNAL_LEN, 10.8f);
+    /* Noise is white over the full 48 kHz passband; sigma is tuned for ~50%
+     * packet reception probability in this Monte-Carlo setup. */
+    add_awgn(noise, RX_SIGNAL_LEN, 26.4f);
     add_cw_interferer(noise, RX_SIGNAL_LEN, CARRIER_FREQ, 0.0001f);
     float noise_power = measure_power(&noise[tx_rand_delay], TX_SIGNAL_LEN);
 

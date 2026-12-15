@@ -8,7 +8,8 @@
 
 #include "scf.h"
 
-#define SCF_FIR_LEN_RF 369 /* taps */
+#define SCF_FIR_LEN_STAGE1 369 /* taps: 2 kHz -> 8 kHz */
+#define SCF_FIR_LEN_STAGE2 129 /* taps: 8 kHz -> 48 kHz */
 #define SCF_RS_MAX_LEN 255 /* Longest Reed-Solomon codeword in symbols */
 
 extern size_t scf_packet_type_count;

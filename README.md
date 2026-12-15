@@ -5,9 +5,11 @@ the 13.56 MHz and 27 MHz bands. SCF implements the physical (PHY) layer only: it
 turns short byte packets into a very slow, robust FSK signal and back. Its main
 counterpart is the **ASFT** tool, which provides the MAC layer on top of this PHY.
 
-The modem works with an audio-rate passband signal (8 kHz sampling, 1900 Hz
+The modem works with an audio-rate passband signal (48 kHz sampling, 1900 Hz
 carrier by default). An external RF front end translates that signal to the
-target band; the receiver side does the inverse conversion.
+target band; the receiver side does the inverse conversion. The 48 kHz rate
+avoids host-side resampling artifacts (e.g. dmix-induced CFO) and allows
+near-ultrasound carriers when suitable transducers are used.
 
 ## Design
 
@@ -17,7 +19,7 @@ transceivers and very weak-signal reception:
 | Parameter | Value |
 | --- | --- |
 | Modulation | 300-tone MFSK, 5 baud (5 Hz tone spacing) |
-| Modem sample rate | 8000 Hz (2000 Hz baseband, 4x decimation) |
+| Modem sample rate | 48000 Hz (2000 Hz baseband, 4x to 8 kHz IF, 6x to 48 kHz passband) |
 | Signal bandwidth | about 1500 Hz around the carrier |
 | Inner code | 8 FSK symbols per byte, random codebook, maximum-likelihood decoding |
 | Outer code | Reed–Solomon over GF(256), hard decision |
@@ -52,7 +54,7 @@ This produces:
 | `scf_alsa` | ALSA sound-card bridge to an asft-compatible pseudo-terminal |
 | `scf_test_alsa` | Test client for that pseudo-terminal |
 | `scf_test_baseband` | Monte-Carlo baseband (2 ksps complex) PHY test |
-| `scf_test_passband` | Monte-Carlo passband (8 ksps real) PHY test over AWGN and a CW interferer |
+| `scf_test_passband` | Monte-Carlo passband (48 ksps real) PHY test over AWGN and a CW interferer |
 | `scf_test_reed_solomon` | Reed–Solomon codec self-test |
 
 Use `make clean` to remove build artifacts.
@@ -106,7 +108,7 @@ Eb/N0, sync events, decoding results and packet reception probability.
 ```
 
 `scf_test_passband` runs the same kind of Monte-Carlo test over the full passband
-path (8 ksps real), including the carrier, up/down conversion and a narrowband
+path (48 ksps real), including the carrier, up/down conversion and a narrowband
 interferer.
 
 ```sh
@@ -117,7 +119,7 @@ interferer.
 
 The core has no ALSA dependency and exposes two API levels.
 
-High-level (passband, 8 ksps real) — this is the usual path. The passband
+High-level (passband, 48 ksps real) — this is the usual path. The passband
 functions call the baseband core internally:
 
 ```c

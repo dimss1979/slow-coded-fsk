@@ -11,14 +11,18 @@
 #define SCF_TONES 300 /* FSK tone count - keep below baseband symbol length */
 #define SCF_BB_SRATE 2000 /* Baseband sample rate in samples per second */
 #define SCF_BB_SYM_LEN 400 /* Baseband symbol length in samples */
-#define SCF_DEC_RATIO 4 /* Decimation ratio */
+#define SCF_STAGE1_RATIO 4 /* Baseband-to-IF decimation ratio (2 kHz -> 8 kHz) */
+#define SCF_STAGE2_RATIO 6 /* IF-to-passband decimation ratio (8 kHz -> 48 kHz) */
+#define SCF_DEC_RATIO (SCF_STAGE1_RATIO * SCF_STAGE2_RATIO) /* Total decimation ratio */
 #define SCF_FEC_LEN 8 /* FSK symbols per inner codeword */
 #define SCF_PACKET_TYPES_MAX 8 /* Maximum number of configured packet types */
 #define SCF_MSG_FEC_MAX 255 /* Maximum Reed-Solomon outer codeword length */
 
 /* Derived parameters */
 
-#define SCF_SRATE (SCF_BB_SRATE * SCF_DEC_RATIO) /* IO sample rate in samples per second */
+#define SCF_IF_SRATE (SCF_BB_SRATE * SCF_STAGE1_RATIO) /* IF sample rate in samples per second */
+#define SCF_SRATE (SCF_IF_SRATE * SCF_STAGE2_RATIO) /* IO sample rate in samples per second */
+#define SCF_IF_SYM_LEN (SCF_BB_SYM_LEN * SCF_STAGE1_RATIO) /* IF symbol length in samples */
 #define SCF_SYM_LEN (SCF_BB_SYM_LEN * SCF_DEC_RATIO) /* IO symbol length in samples */
 #define SCF_SYNC_LEN (5 * SCF_FEC_LEN) /* Sync vector length in symbols */
 #define SCF_PKT_MAX (SCF_SYNC_LEN + SCF_FEC_LEN * SCF_MSG_FEC_MAX) /* FSK packet length in symbols */
@@ -79,7 +83,7 @@ bool scf_baseband_tx(float complex out[SCF_BB_SYM_LEN]);
 /* RX: decode one baseband FSK symbol. Result is filled according to outcome. */
 void scf_baseband_rx(scf_rx_result *result, const float complex in[SCF_BB_SYM_LEN]);
 
-/* High-level API: passband (8 ksps real). Calls the baseband API internally. */
+/* High-level API: passband (48 ksps real). Calls the baseband API internally. */
 void scf_passband_tx_init(float freq_hz);
 void scf_passband_rx_init(float freq_hz);
 
