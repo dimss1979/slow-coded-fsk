@@ -10,8 +10,12 @@
 #include <time.h>
 #include <assert.h>
 #include <stdbool.h>
+#include <errno.h>
+#include <getopt.h>
+#include <limits.h>
 
 #include "scf.h"
+#include "scf_channel.h"
 
 #define MSG_RAW_LEN 108 /* bytes */
 #define MSG_FEC_LEN 130 /* bytes */
@@ -20,6 +24,30 @@
 
 #define PKT_LEN (SCF_SYNC_LEN + SCF_FEC_LEN * MSG_FEC_LEN) /* symbols */
 #define RX_SYMBOLS (START_OFFSET + PKT_LEN + START_OFFSET)
+
+#define DEFAULT_TRIALS 100
+#define DEFAULT_AWGN_SIGMA 7.65f
+#define DEFAULT_PROFILE_NAME "moderate"
+#define DEFAULT_CW_FREQ_HZ 0.0f
+#define DEFAULT_CI_DB 0.0
+
+typedef enum {
+    TEST_MODE_AWGN,
+    TEST_MODE_CW,
+    TEST_MODE_WATTERSON,
+} test_mode;
+
+typedef struct {
+    test_mode mode;
+    const scf_channel_profile *profile;
+    double snr_db; /* INFINITY disables AWGN */
+    double ci_db;  /* INFINITY disables CW */
+    float cw_freq_hz;
+    unsigned int trials;
+    uint64_t seed;
+    bool seed_set;
+    bool quiet;
+} test_config;
 
 static scf_packet_type test_packet_types[] = {
     {8, 16},
@@ -53,13 +81,6 @@ static void generate_message(uint8_t *msg)
     }
 }
 
-static void add_awgn(complex float *out, size_t len, float sigma)
-{
-    for (size_t i = 0; i < len; i++) {
-        out[i] += gsl_ran_gaussian(rng, sigma) + I * gsl_ran_gaussian(rng, sigma);
-    }
-}
-
 static void add_signal(complex float *out, complex float *in1, complex float *in2, size_t len)
 {
     for (size_t i = 0; i < len; i++) {
@@ -78,7 +99,47 @@ static float measure_power(complex float *signal, size_t len)
     return energy / (double) len;
 }
 
-static bool run_test(void)
+static bool parse_mode(const char *arg, test_mode *mode)
+{
+    if (strcmp(arg, "awgn") == 0) {
+        *mode = TEST_MODE_AWGN;
+        return true;
+    }
+    if (strcmp(arg, "cw") == 0) {
+        *mode = TEST_MODE_CW;
+        return true;
+    }
+    if (strcmp(arg, "watterson") == 0) {
+        *mode = TEST_MODE_WATTERSON;
+        return true;
+    }
+
+    return false;
+}
+
+static bool parse_level_db(const char *arg, double *out)
+{
+    char *end;
+    double val;
+
+    if (strcmp(arg, "inf") == 0 || strcmp(arg, "none") == 0 ||
+        strcmp(arg, "off") == 0) {
+        *out = INFINITY;
+        return true;
+    }
+
+    errno = 0;
+    val = strtod(arg, &end);
+    if (end == arg || *end != '\0' || errno == ERANGE || !isfinite(val))
+        return false;
+    if (val < -300.0 || val > 300.0)
+        return false;
+
+    *out = val;
+    return true;
+}
+
+static bool run_test(const test_config *cfg, scf_channel_state *channel)
 {
     size_t tx_len = RX_SYMBOLS * SCF_BB_SYM_LEN;
     memset(tx_signal, 0, tx_len * sizeof(tx_signal[0]));
@@ -94,7 +155,7 @@ static bool run_test(void)
                                       sizeof(test_packet_types) / sizeof(test_packet_types[0]));
         assert(init_ok);
 
-        if (!packet_types_printed) {
+        if (!packet_types_printed && !cfg->quiet) {
             for (size_t i = 0; i < sizeof(test_packet_types) / sizeof(test_packet_types[0]); i++) {
                 printf("Packet type %zu: user_len=%d, fec_len=%d, duration=%d ms\n",
                        i, test_packet_types[i].user_len,
@@ -139,23 +200,61 @@ static bool run_test(void)
 
     float signal_power = measure_power(&tx_signal[tx_rand_delay], PKT_LEN * SCF_BB_SYM_LEN);
 
-    /* Channel */
-    /* Complex AWGN. Baseband path has no RX band-limit filter; this noise
-     * level targets roughly 50% packet reception. */
-    add_awgn(noise, tx_len, 7.65f);
-    float noise_power = measure_power(&noise[tx_rand_delay], PKT_LEN * SCF_BB_SYM_LEN);
+    /* Channel impairments. Levels are specified in dB relative to the
+     * measured transmitted packet power. */
+    float sigma = 0.0f;
+    if (isfinite(cfg->snr_db)) {
+        double noise_factor = pow(10.0, cfg->snr_db / 10.0);
+        sigma = (float)sqrt((double)signal_power / (2.0 * noise_factor));
+    }
+    if (sigma > 0.0f)
+        scf_channel_add_awgn(noise, tx_len, sigma, rng);
 
-    float snr = 10.0f * log10f(signal_power / noise_power);
+    float awgn_power = 0.0f;
+    if (sigma > 0.0f)
+        awgn_power = measure_power(&noise[tx_rand_delay], PKT_LEN * SCF_BB_SYM_LEN);
+
+    bool cw_active = (cfg->mode == TEST_MODE_CW) && isfinite(cfg->ci_db);
+    float cw_power = 0.0f;
+    if (cw_active) {
+        double ci_factor = pow(10.0, cfg->ci_db / 10.0);
+        double cw_power_target = (double)signal_power / ci_factor;
+        float cw_amp = (float)sqrt(cw_power_target);
+
+        scf_channel_add_cw(noise, tx_len, cfg->cw_freq_hz, cw_amp, rng);
+        cw_power = (float)cw_power_target;
+    }
+
+    float snr = awgn_power > 0.0f
+        ? 10.0f * log10f(signal_power / awgn_power)
+        : INFINITY;
     const float user_bitrate = (8.0f * MSG_RAW_LEN * SCF_BB_SRATE) / ((float)PKT_LEN * SCF_BB_SYM_LEN);
     /* Complex baseband noise spans the full SCF_BB_SRATE bandwidth; unlike a
      * real passband signal, its bandwidth is not Fs/2. */
     float channel_bandwidth = (float) SCF_BB_SRATE;
     float ebno = snr - 10.0f * log10f(user_bitrate / channel_bandwidth);
     (void)CARRIER_FREQ;
-    printf(" snr: %f dB\n", snr);
-    printf("ebno: %f dB\n", ebno);
+    if (!cfg->quiet) {
+        printf(" snr: %f dB\n", snr);
+        printf("ebno: %f dB\n", ebno);
+        if (cfg->mode == TEST_MODE_CW) {
+            float ci = cw_power > 0.0f
+                ? 10.0f * log10f(signal_power / cw_power)
+                : INFINITY;
+            printf(" ci: %f dB\n", ci);
+        }
+    }
 
-    add_signal(rx_signal, tx_signal, noise, tx_len);
+    if (cfg->mode == TEST_MODE_WATTERSON) {
+        if (!scf_channel_apply_watterson(channel, rx_signal, tx_signal, tx_len, rng)) {
+            fprintf(stderr, "Watterson channel application failed\n");
+            exit(1);
+        }
+        for (size_t i = 0; i < tx_len; i++)
+            rx_signal[i] += noise[i];
+    } else {
+        add_signal(rx_signal, tx_signal, noise, tx_len);
+    }
 
     /* RX */
     scf_baseband_rx_init();
@@ -166,7 +265,7 @@ static bool run_test(void)
         scf_rx_result result;
         scf_baseband_rx(&result, &rx_signal[i]);
 
-        if (result.got_sync) {
+        if (result.got_sync && !cfg->quiet) {
             printf(" +++ Sync at %zu weight %f cfo %f phase %zu, packet type %zu\n",
                 result.symbol_counter, result.sync_weight, result.sync_cfo, result.sync_phase,
                 result.sync_packet_type
@@ -175,12 +274,14 @@ static bool run_test(void)
 
         if (result.got_msg) {
             if (result.msg_len != MSG_RAW_LEN) {
-                printf(" !!! Wrong message length %zu\n", result.msg_len);
+                if (!cfg->quiet)
+                    printf(" !!! Wrong message length %zu\n", result.msg_len);
                 wrong_len++;
                 continue;
             }
             if (memcmp(result.msg, tx_message, MSG_RAW_LEN)) {
-                printf(" !!! Wrong message\n");
+                if (!cfg->quiet)
+                    printf(" !!! Wrong message\n");
                 wrong_msg++;
                 continue;
             }
@@ -189,42 +290,217 @@ static bool run_test(void)
     }
 
     uint64_t decoder_time = get_msec() - decoder_time_start;
-    printf("%s received in %" PRIu64 " msec\n\n", message_is_decoded ? "    " : " NOT", decoder_time);
+    if (!cfg->quiet) {
+        printf("%s received in %" PRIu64 " msec\n\n", message_is_decoded ? "    " : " NOT", decoder_time);
+    }
 
     return message_is_decoded;
 }
 
-int main(void)
+static void usage(const char *prog)
 {
+    double default_snr = 10.0 * log10(1.0 /
+        (2.0 * (double)DEFAULT_AWGN_SIGMA * DEFAULT_AWGN_SIGMA));
+
+    fprintf(stderr,
+            "Usage: %s [options]\n"
+            "  -m, --mode MODE       awgn (default), cw, watterson\n"
+            "  -p, --profile NAME    Watterson profile (default: %s)\n"
+            "  -L, --list-profiles   list Watterson profiles\n"
+            "  -s, --snr DB          AWGN SNR in dB (default: %.2f, matching sigma %.2f);\n"
+            "                        'inf' or 'none' disables AWGN\n"
+            "  -c, --ci DB           CW C/I in dB (default: %.1f); 'inf' disables CW\n"
+            "  -f, --cw-freq HZ      CW offset from carrier in Hz (default: %.1f)\n"
+            "  -t, --trials N        test packets (default: %d)\n"
+            "  -e, --seed N          RNG seed (default: time-based)\n"
+            "  -q, --quiet           suppress per-trial output\n"
+            "  -h, --help            show help\n",
+            prog, DEFAULT_PROFILE_NAME, default_snr, (double)DEFAULT_AWGN_SIGMA,
+            DEFAULT_CI_DB, (double)DEFAULT_CW_FREQ_HZ, DEFAULT_TRIALS);
+}
+
+int main(int argc, char *argv[])
+{
+    test_config cfg;
+    const char *profile_name = DEFAULT_PROFILE_NAME;
+    bool list_profiles = false;
+    scf_channel_state *channel = NULL;
+    int opt;
+    static const struct option long_options[] = {
+        {"mode", required_argument, NULL, 'm'},
+        {"profile", required_argument, NULL, 'p'},
+        {"list-profiles", no_argument, NULL, 'L'},
+        {"snr", required_argument, NULL, 's'},
+        {"ci", required_argument, NULL, 'c'},
+        {"cw-freq", required_argument, NULL, 'f'},
+        {"trials", required_argument, NULL, 't'},
+        {"seed", required_argument, NULL, 'e'},
+        {"quiet", no_argument, NULL, 'q'},
+        {"help", no_argument, NULL, 'h'},
+        {NULL, 0, NULL, 0},
+    };
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.mode = TEST_MODE_AWGN;
+    cfg.snr_db = 10.0 * log10(1.0 /
+        (2.0 * (double)DEFAULT_AWGN_SIGMA * DEFAULT_AWGN_SIGMA));
+    cfg.ci_db = DEFAULT_CI_DB;
+    cfg.cw_freq_hz = DEFAULT_CW_FREQ_HZ;
+    cfg.trials = DEFAULT_TRIALS;
+
+    while ((opt = getopt_long(argc, argv, "m:p:Ls:c:f:t:e:qh",
+                              long_options, NULL)) != -1) {
+        switch (opt) {
+        case 'm':
+            if (!parse_mode(optarg, &cfg.mode)) {
+                fprintf(stderr, "Unknown mode '%s' (expected awgn, cw or watterson)\n",
+                        optarg);
+                return 1;
+            }
+            break;
+        case 'p':
+            profile_name = optarg;
+            break;
+        case 'L':
+            list_profiles = true;
+            break;
+        case 's':
+            if (!parse_level_db(optarg, &cfg.snr_db)) {
+                fprintf(stderr, "Invalid SNR value '%s'\n", optarg);
+                return 1;
+            }
+            break;
+        case 'c':
+            if (!parse_level_db(optarg, &cfg.ci_db)) {
+                fprintf(stderr, "Invalid C/I value '%s'\n", optarg);
+                return 1;
+            }
+            break;
+        case 'f': {
+            char *end;
+            double freq;
+
+            errno = 0;
+            freq = strtod(optarg, &end);
+            if (end == optarg || *end != '\0' || errno == ERANGE ||
+                !isfinite(freq) || fabs(freq) >= (double)SCF_BB_SRATE / 2.0) {
+                fprintf(stderr, "Invalid CW frequency '%s'\n", optarg);
+                return 1;
+            }
+            cfg.cw_freq_hz = (float)freq;
+            break;
+        }
+        case 't': {
+            char *end;
+            unsigned long trials;
+
+            errno = 0;
+            trials = strtoul(optarg, &end, 0);
+            if (end == optarg || *end != '\0' || errno == ERANGE ||
+                trials == 0 || trials > UINT_MAX) {
+                fprintf(stderr, "Invalid trial count '%s'\n", optarg);
+                return 1;
+            }
+            cfg.trials = (unsigned int)trials;
+            break;
+        }
+        case 'e': {
+            char *end;
+            unsigned long long seed;
+
+            errno = 0;
+            seed = strtoull(optarg, &end, 0);
+            if (end == optarg || *end != '\0' || errno == ERANGE) {
+                fprintf(stderr, "Invalid seed '%s'\n", optarg);
+                return 1;
+            }
+            cfg.seed = (uint64_t)seed;
+            cfg.seed_set = true;
+            break;
+        }
+        case 'q':
+            cfg.quiet = true;
+            break;
+        case 'h':
+            usage(argv[0]);
+            return 0;
+        default:
+            usage(argv[0]);
+            return 1;
+        }
+    }
+
+    if (optind < argc) {
+        fprintf(stderr, "Unexpected argument '%s'\n", argv[optind]);
+        usage(argv[0]);
+        return 1;
+    }
+
+    if (list_profiles) {
+        scf_channel_profile_list(stdout);
+        return 0;
+    }
+
+    cfg.profile = scf_channel_profile_find(profile_name);
+    if (!cfg.profile) {
+        fprintf(stderr, "Unknown Watterson profile '%s'\n", profile_name);
+        scf_channel_profile_list(stderr);
+        return 1;
+    }
+
     size_t len = RX_SYMBOLS * SCF_BB_SYM_LEN;
     tx_signal = calloc(len, sizeof(tx_signal[0]));
     noise = calloc(len, sizeof(noise[0]));
     rx_signal = calloc(len, sizeof(rx_signal[0]));
 
-    assert(tx_signal);
-    assert(noise);
-    assert(rx_signal);
+    if (!tx_signal || !noise || !rx_signal) {
+        fprintf(stderr, "Out of memory\n");
+        free(tx_signal);
+        free(noise);
+        free(rx_signal);
+        return 1;
+    }
 
     rng = gsl_rng_alloc(gsl_rng_taus2);
     if (!rng) {
         perror("RNG initialization error\n");
-        exit(1);
+        free(tx_signal);
+        free(noise);
+        free(rx_signal);
+        return 1;
     }
-    gsl_rng_set(rng, time(NULL));
+    if (!cfg.seed_set)
+        cfg.seed = (uint64_t)time(NULL);
+    gsl_rng_set(rng, (unsigned long)cfg.seed);
+
+    if (cfg.mode == TEST_MODE_WATTERSON) {
+        channel = scf_channel_init(cfg.profile, len);
+        if (!channel) {
+            fprintf(stderr, "Failed to initialize Watterson channel\n");
+            free(tx_signal);
+            free(noise);
+            free(rx_signal);
+            gsl_rng_free(rng);
+            return 1;
+        }
+        if (!cfg.quiet)
+            printf("Watterson profile: %s\n", cfg.profile->name);
+    }
 
     unsigned int decoded_message_cnt = 0;
-    const unsigned int test_cnt = 100;
-    for (unsigned int i = 0; i < test_cnt; i++) {
-        printf("Test %u\n", i);
-        if (run_test()) {
+    for (unsigned int i = 0; i < cfg.trials; i++) {
+        if (!cfg.quiet)
+            printf("Test %u\n", i);
+        if (run_test(&cfg, channel)) {
             decoded_message_cnt++;
         }
     }
-    float reception_probability = (float) decoded_message_cnt / (float) test_cnt;
+    float reception_probability = (float) decoded_message_cnt / (float) cfg.trials;
     printf("Packet reception probability %f\n", reception_probability);
     printf("Wrong message length: %i\n", wrong_len);
     printf("Wrong message: %i\n", wrong_msg);
 
+    scf_channel_free(channel);
     free(tx_signal);
     free(noise);
     free(rx_signal);

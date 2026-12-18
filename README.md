@@ -107,6 +107,29 @@ Eb/N0, sync events, decoding results and packet reception probability.
 ./scf_test_baseband
 ```
 
+Test modes are selected on the command line:
+
+```sh
+./scf_test_baseband -m awgn
+./scf_test_baseband -m cw -s -20 -c 10 -f 100
+./scf_test_baseband -m watterson -p moderate -s -10
+./scf_test_baseband --list-profiles
+```
+
+AWGN and CW levels are specified in dB: `-s/--snr` is the AWGN SNR and
+`-c/--ci` is the CW carrier-to-interference ratio, both relative to the
+transmitted packet power. `-s inf` (or `none`) disables AWGN; `-c inf` disables
+the CW tone. Other options are `-f/--cw-freq` (CW offset from carrier in Hz),
+`-p/--profile` (Watterson profile), `-t/--trials`, `-e/--seed` and `-q/--quiet`;
+see `--help`.
+
+Watterson simulation implements the Gaussian-scatter HF channel model from
+ITU-R F.1487 (with F.520 names kept as aliases): two independently fading paths
+with equal mean attenuation, zero frequency shift and Gaussian Doppler spectra
+(`2σ` frequency spread), plus AWGN. Every path delay in the profiles is a
+multiple of 0.5 ms, matching the 2 ksps baseband sample period (1 sample = 0.5 ms).
+The channel module lives in `scf_channel.c` / `scf_channel.h` and is reusable.
+
 `scf_test_passband` runs the same kind of Monte-Carlo test over the full passband
 path (48 ksps real), including the carrier, up/down conversion and a narrowband
 interferer.

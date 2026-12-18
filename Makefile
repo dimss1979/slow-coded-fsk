@@ -9,7 +9,7 @@ ifeq ($(ALSA_LIBS),)
 ALSA_LIBS = -lasound
 endif
 
-COMMON_SRCS = scf_passband.c scf_tx.c scf_rx.c scf_packet.c scf_reed_solomon.c scf_cobs.c blake2s.c
+COMMON_SRCS = scf_passband.c scf_tx.c scf_rx.c scf_packet.c scf_reed_solomon.c scf_cobs.c scf_channel.c blake2s.c
 SCF_BB_TEST_SRCS = scf_test_baseband.c $(COMMON_SRCS)
 SCF_PB_TEST_SRCS = scf_test_passband.c $(COMMON_SRCS)
 SCF_ALSA_SRCS = scf_alsa.c $(COMMON_SRCS)
