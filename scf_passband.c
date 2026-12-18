@@ -195,16 +195,13 @@ void scf_passband_rx_init(float freq_hz)
     scf_baseband_rx_init();
 }
 
-bool scf_passband_tx(float out[SCF_SYM_LEN])
+static void passband_upconvert_internal(float out[SCF_SYM_LEN],
+                                        const complex float bb_symbol[SCF_BB_SYM_LEN])
 {
     complex float baseband_if[SCF_IF_SYM_LEN] = {0};
     complex float baseband_if_filtered[SCF_IF_SYM_LEN] = {0};
     complex float baseband_pb[SCF_SYM_LEN] = {0};
     complex float baseband_pb_filtered[SCF_SYM_LEN] = {0};
-    complex float bb_symbol[SCF_BB_SYM_LEN];
-
-    if (!scf_baseband_tx(bb_symbol))
-        return false;
 
     /* Stage 1: 2 kHz -> 8 kHz complex interpolation. */
     for (size_t i = 0; i < SCF_BB_SYM_LEN; i++) {
@@ -234,8 +231,24 @@ bool scf_passband_tx(float out[SCF_SYM_LEN])
         complex float bb = baseband_pb_filtered[i] * (float) SCF_STAGE2_RATIO;
         out[i] = crealf(bb) * cosf(tx_carrier_phase) - cimagf(bb) * sinf(tx_carrier_phase);
     }
+}
 
+bool scf_passband_tx(float out[SCF_SYM_LEN])
+{
+    complex float bb_symbol[SCF_BB_SYM_LEN];
+
+    if (!scf_baseband_tx(bb_symbol))
+        return false;
+
+    passband_upconvert_internal(out, bb_symbol);
     return true;
+}
+
+void scf_passband_upconvert(float out[SCF_SYM_LEN],
+                            const complex float in[SCF_BB_SYM_LEN])
+{
+    assert(filter_initialized);
+    passband_upconvert_internal(out, in);
 }
 
 void scf_passband_rx(scf_rx_result *result, const float in[SCF_SYM_LEN])

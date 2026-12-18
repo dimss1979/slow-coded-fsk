@@ -47,6 +47,7 @@ typedef struct {
     uint64_t seed;
     bool seed_set;
     bool quiet;
+    const char *output_path;
 } test_config;
 
 static scf_packet_type test_packet_types[] = {
@@ -97,6 +98,117 @@ static float measure_power(complex float *signal, size_t len)
     }
 
     return energy / (double) len;
+}
+
+static bool write_u16le(FILE *f, uint16_t value)
+{
+    unsigned char bytes[2] = {
+        (unsigned char)(value & 0xff),
+        (unsigned char)((value >> 8) & 0xff),
+    };
+
+    return fwrite(bytes, 1, sizeof(bytes), f) == sizeof(bytes);
+}
+
+static bool write_u32le(FILE *f, uint32_t value)
+{
+    unsigned char bytes[4] = {
+        (unsigned char)(value & 0xff),
+        (unsigned char)((value >> 8) & 0xff),
+        (unsigned char)((value >> 16) & 0xff),
+        (unsigned char)((value >> 24) & 0xff),
+    };
+
+    return fwrite(bytes, 1, sizeof(bytes), f) == sizeof(bytes);
+}
+
+/* Upconvert the received complex baseband signal to a real 48 ksps signal
+ * and write it as normalized mono 16-bit PCM WAV. */
+static bool write_received_wav(const char *path, const complex float *bb,
+                               size_t bb_len)
+{
+    size_t sample_count;
+    float *audio;
+    float peak = 0.0f;
+    float scale;
+    FILE *f;
+    uint32_t data_size;
+    bool ok = true;
+
+    if (!path || !bb || bb_len == 0 || bb_len % SCF_BB_SYM_LEN != 0)
+        return false;
+
+    if (bb_len > SIZE_MAX / SCF_DEC_RATIO) {
+        fprintf(stderr, "Received signal too long to upconvert\n");
+        return false;
+    }
+    sample_count = bb_len * SCF_DEC_RATIO;
+    if (sample_count > (UINT32_MAX - 36u) / 2u) {
+        fprintf(stderr, "Received signal too long for WAV file\n");
+        return false;
+    }
+
+    audio = malloc(sample_count * sizeof(audio[0]));
+    if (!audio) {
+        perror("Audio buffer allocation");
+        return false;
+    }
+
+    scf_passband_tx_init(CARRIER_FREQ);
+    for (size_t i = 0, pos = 0; i < bb_len; i += SCF_BB_SYM_LEN, pos += SCF_SYM_LEN)
+        scf_passband_upconvert(&audio[pos], &bb[i]);
+
+    for (size_t i = 0; i < sample_count; i++) {
+        float value = fabsf(audio[i]);
+
+        if (value > peak)
+            peak = value;
+    }
+    scale = peak > 0.0f ? 0.98f / peak : 0.0f;
+
+    f = fopen(path, "wb");
+    if (!f) {
+        perror(path);
+        free(audio);
+        return false;
+    }
+
+    data_size = (uint32_t)(sample_count * 2u);
+    ok = ok && fwrite("RIFF", 1, 4, f) == 4;
+    ok = ok && write_u32le(f, 36u + data_size);
+    ok = ok && fwrite("WAVE", 1, 4, f) == 4;
+    ok = ok && fwrite("fmt ", 1, 4, f) == 4;
+    ok = ok && write_u32le(f, 16u);
+    ok = ok && write_u16le(f, 1u); /* PCM */
+    ok = ok && write_u16le(f, 1u); /* mono */
+    ok = ok && write_u32le(f, (uint32_t)SCF_SRATE);
+    ok = ok && write_u32le(f, (uint32_t)(SCF_SRATE * 2));
+    ok = ok && write_u16le(f, 2u); /* block align */
+    ok = ok && write_u16le(f, 16u);
+    ok = ok && fwrite("data", 1, 4, f) == 4;
+    ok = ok && write_u32le(f, data_size);
+
+    for (size_t i = 0; ok && i < sample_count; i++) {
+        float value = audio[i] * scale;
+        int16_t sample;
+
+        if (value > 1.0f)
+            value = 1.0f;
+        else if (value < -1.0f)
+            value = -1.0f;
+        sample = (int16_t)lrintf(value * 32767.0f);
+        ok = write_u16le(f, (uint16_t)sample);
+    }
+
+    if (ok && ferror(f))
+        ok = false;
+    if (fclose(f) != 0)
+        ok = false;
+    free(audio);
+
+    if (!ok)
+        fprintf(stderr, "Failed to write received signal to '%s'\n", path);
+    return ok;
 }
 
 static bool parse_mode(const char *arg, test_mode *mode)
@@ -256,6 +368,11 @@ static bool run_test(const test_config *cfg, scf_channel_state *channel)
         add_signal(rx_signal, tx_signal, noise, tx_len);
     }
 
+    if (cfg->output_path) {
+        if (!write_received_wav(cfg->output_path, rx_signal, tx_len))
+            exit(1);
+    }
+
     /* RX */
     scf_baseband_rx_init();
     bool message_is_decoded = false;
@@ -313,6 +430,8 @@ static void usage(const char *prog)
             "  -f, --cw-freq HZ      CW offset from carrier in Hz (default: %.1f)\n"
             "  -t, --trials N        test packets (default: %d)\n"
             "  -e, --seed N          RNG seed (default: time-based)\n"
+            "  -o, --output FILE     write received signal as 48 kHz mono WAV\n"
+            "                        (forces one trial)\n"
             "  -q, --quiet           suppress per-trial output\n"
             "  -h, --help            show help\n",
             prog, DEFAULT_PROFILE_NAME, default_snr, (double)DEFAULT_AWGN_SIGMA,
@@ -335,6 +454,7 @@ int main(int argc, char *argv[])
         {"cw-freq", required_argument, NULL, 'f'},
         {"trials", required_argument, NULL, 't'},
         {"seed", required_argument, NULL, 'e'},
+        {"output", required_argument, NULL, 'o'},
         {"quiet", no_argument, NULL, 'q'},
         {"help", no_argument, NULL, 'h'},
         {NULL, 0, NULL, 0},
@@ -348,7 +468,7 @@ int main(int argc, char *argv[])
     cfg.cw_freq_hz = DEFAULT_CW_FREQ_HZ;
     cfg.trials = DEFAULT_TRIALS;
 
-    while ((opt = getopt_long(argc, argv, "m:p:Ls:c:f:t:e:qh",
+    while ((opt = getopt_long(argc, argv, "m:p:Ls:c:f:t:e:o:qh",
                               long_options, NULL)) != -1) {
         switch (opt) {
         case 'm':
@@ -418,6 +538,9 @@ int main(int argc, char *argv[])
             cfg.seed_set = true;
             break;
         }
+        case 'o':
+            cfg.output_path = optarg;
+            break;
         case 'q':
             cfg.quiet = true;
             break;
@@ -435,6 +558,9 @@ int main(int argc, char *argv[])
         usage(argv[0]);
         return 1;
     }
+
+    if (cfg.output_path)
+        cfg.trials = 1;
 
     if (list_profiles) {
         scf_channel_profile_list(stdout);
@@ -486,6 +612,9 @@ int main(int argc, char *argv[])
         if (!cfg.quiet)
             printf("Watterson profile: %s\n", cfg.profile->name);
     }
+
+    if (cfg.output_path && !cfg.quiet)
+        printf("Writing received signal to %s\n", cfg.output_path);
 
     unsigned int decoded_message_cnt = 0;
     for (unsigned int i = 0; i < cfg.trials; i++) {

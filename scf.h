@@ -90,6 +90,10 @@ void scf_passband_rx_init(float freq_hz);
 /* TX: generate one passband FSK symbol. Returns false when packet is exhausted. */
 bool scf_passband_tx(float out[SCF_SYM_LEN]);
 
+/* Upconvert one complex baseband symbol to a real passband symbol.
+ * Call scf_passband_tx_init() first. */
+void scf_passband_upconvert(float out[SCF_SYM_LEN], const float complex in[SCF_BB_SYM_LEN]);
+
 /* RX: decode one passband FSK symbol. Result is filled according to outcome. */
 void scf_passband_rx(scf_rx_result *result, const float in[SCF_SYM_LEN]);
 
